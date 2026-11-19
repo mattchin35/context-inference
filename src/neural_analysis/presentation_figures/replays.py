@@ -156,16 +156,23 @@ def _select_episodes(prepared: PreparedChoices, choice_rows: np.ndarray,
     block = trials.cur_block.to_numpy()
     context = numeric_column(trials.state_int)
     choices_s = numeric_column(trials.choice_time)
+    finite_times = choices_s[np.isfinite(choices_s)]
+    midpoint_s = (finite_times.min() + finite_times.max()) / 2
     action = prepared.targets.values[:, TARGET_NAMES.index("choice")]
+    rewarded = prepared.baseline & np.isin(prepared.targets.values[:, TARGET_NAMES.index("outcome")], [0, 1])
     correct_rewarded = prepared.condition_masks["correct_rewarded"]
     omission = prepared.condition_masks["omission"]
     episodes = select_ideal_transitions(trials)
     ideal = {int(episode[1]): episode for matches in episodes.values() for episode in matches}
+    preferred_ideal = None
+    closest_s = np.inf
     boundaries = np.flatnonzero(
         pd.notna(block[:-1]) & pd.notna(block[1:]) & (block[:-1] != block[1:])
         & np.isin(context[:-1], [0, 1]) & (context[1:] == 1 - context[:-1])
     ) + 1
     for boundary in boundaries:
+        if selected["new_side_omission"] is not None and boundary not in ideal:
+            continue
         start_index = int(np.searchsorted(choice_rows, boundary))
         if start_index < PADDING_CHOICES or start_index == len(choice_rows):
             continue
@@ -191,18 +198,37 @@ def _select_episodes(prepared: PreparedChoices, choice_rows: np.ndarray,
                                           new_side, int(side_rows[0]), first_delivery)
                 if episode is not None:
                     selected["new_side_omission"] = episode
-        if selected["ideal_transition"] is None and boundary in ideal:
+        if boundary in ideal:
             sequence = ideal[boundary]
             # If the motif's rewarded choice has no pump timestamp, preserve
             # the labeled behavior, padding past the first recorded delivery when available.
             last_row = int(sequence[-1]) if first_delivery is None else max(int(sequence[-1]), first_delivery)
             episode = _switch_episode(choice_rows, covered_rows, start_index, last_row, sequence,
                                       switch_s, new_side, int(side_rows[0]), first_delivery, len(sequence) - 2)
-            if episode is not None:
+            if episode is None:
+                continue
+            if selected["ideal_transition"] is None:
                 selected["ideal_transition"] = episode
-        if selected["new_side_omission"] is not None and selected["ideal_transition"] is not None:
-            break
+            distance_s = abs(choices_s[new_rows[0]] - midpoint_s)
+            if distance_s < closest_s and _is_preferred_ideal(episode, block, rewarded, delivered_s):
+                preferred_ideal = episode
+                closest_s = distance_s
+    if preferred_ideal is not None:
+        selected["ideal_transition"] = preferred_ideal
     return selected
+
+
+def _is_preferred_ideal(episode: Episode, blocks: np.ndarray, rewarded: np.ndarray,
+                        delivered_s: np.ndarray) -> bool:
+    """Check two blocks, 2+ repeats, and UTC event coverage for a padded ideal replay.
+
+    All arrays are indexed by original trial position. Every ordinary rewarded
+    choice in the padded replay needs its recorded side-specific delivery.
+    """
+    rows = episode.display_rows
+    return bool(episode.repeat_count >= 2 and np.isfinite(episode.switch_s)
+                and pd.notna(blocks[rows]).all() and len(pd.unique(blocks[rows])) == 2
+                and np.isfinite(delivered_s[rows[rewarded[rows]]]).all())
 
 
 def _switch_episode(choice_rows: np.ndarray, covered_rows: np.ndarray, start_index: int,
