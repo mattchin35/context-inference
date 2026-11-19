@@ -17,7 +17,7 @@ from .run_epoch_session import run_directory, run_epoch_session
 
 
 def run_epoch_batch(cohort_manifest: Path, *, output_root: Path, workers: int | None = None,
-                    rerun: bool = False, dry_run: bool = False) -> dict:
+                    target: str = "choice", rerun: bool = False, dry_run: bool = False) -> dict:
     """Process reviewed session paths in order and publish saved scores, contrasts and equal-session medians."""
     started = perf_counter()
     data = json.loads(cohort_manifest.read_text())
@@ -29,7 +29,7 @@ def run_epoch_batch(cohort_manifest: Path, *, output_root: Path, workers: int | 
         raise ValueError("Cohort roster and ordered session IDs must agree and be unique.")
     paths = list(map(Path, roster.metadata))
     refs = [Path(p) if pd.notna(p) and p else None for p in roster.manifest]
-    action = partial(run_epoch_session, dry_run=dry_run, rerun=rerun)
+    action = partial(run_epoch_session, target=target, dry_run=dry_run, rerun=rerun)
     count = choose_worker_count(len(paths), workers)
     if count == 1 or dry_run:
         sessions = [action(path, ref) for path, ref in zip(paths, refs)]
@@ -57,12 +57,12 @@ def run_epoch_batch(cohort_manifest: Path, *, output_root: Path, workers: int | 
     output = dict(scores=scores, contrasts=contrasts, medians=epoch_decoding.common_medians(scores),
                   roster=pd.DataFrame(dict(session_id=ids, manifest=manifests)))
     results.save_result(directory / "epoch_decoding.npz", output, dict(producer="run_epoch_batch", seed=None,
-                        version=epoch_decoding.VERSION, identity=identity, reviewed_manifest=str(cohort_manifest),
+                        target=target, version=epoch_decoding.VERSION, identity=identity, reviewed_manifest=str(cohort_manifest),
                         session_ids=ids, units=dict(balanced_accuracy="fraction", contrasts="percentage points"),
                         parameters=dict(epochs_bins=epoch_decoding.EPOCHS, width_ms=100)))
     (directory / "run.log").write_text(json.dumps(dict(report, elapsed_s=perf_counter()-started), indent=2))
     summary = contrasts.query("group == 'overall'")[["session_id", "region", "center_minus_pre_pp", "center_minus_post_pp"]]
-    (directory / "summary.md").write_text("# Epoch-trained choice decoding\n\nrun_epoch_batch.py called "
+    (directory / "summary.md").write_text(f"# Epoch-trained {target} decoding\n\nrun_epoch_batch.py called "
             "run_epoch_session.py on the reviewed roster. Paired near-choice differences in percentage points.\n\n"
             + summary.to_string(index=False) + "\n")
     saved = results.complete_run(directory, kind="epoch_cohort", identity=identity, session_ids=ids,
@@ -76,6 +76,7 @@ def main() -> None:
     parser.add_argument("--cohort-manifest", type=Path, required=True)
     parser.add_argument("--output-root", type=Path, required=True)
     parser.add_argument("--workers", type=int)
+    parser.add_argument("--target", choices=("choice", "context"), default="choice")
     parser.add_argument("--dry-run", action="store_true")
     parser.add_argument("--rerun", action="store_true")
     args = parser.parse_args()

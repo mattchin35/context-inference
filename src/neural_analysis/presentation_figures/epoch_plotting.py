@@ -13,7 +13,7 @@ STYLES = {"pre": ("Pre   −0.8 to −0.4 s", "#3985c1", "-"),
           "full": ("Full   −1 to +1 s", "#888888", "--")}
 
 
-def render_epochs(fields: dict, session_ids: list[str]) -> dict:
+def render_epochs(fields: dict, session_ids: list[str], target: str = "choice") -> dict:
     """Return named Matplotlib figures from saved score/contrast tables in roster order.
 
     Horizontal time is seconds from choice. Vertical values are balanced accuracy in percent.
@@ -22,11 +22,13 @@ def render_epochs(fields: dict, session_ids: list[str]) -> dict:
     if "medians" in fields:
         medians = fields["medians"].merge(fields["scores"][["bin_index", "bin_center_s"]].drop_duplicates(),
                                           on="bin_index", validate="many_to_one")
-        figures["epoch_cohort_curves"] = _curves(medians, "Across-session median", len(session_ids))
+        figures["epoch_cohort_curves"] = _curves(medians, "Across-session median", len(session_ids), target)
     for session in session_ids:
         subset = fields["scores"].loc[fields["scores"].session_id.eq(session)]
-        figures[f"epoch_curves_{session}"] = _curves(subset, session, None)
-    figures["epoch_near_choice"] = _paired(fields["contrasts"], session_ids)
+        figures[f"epoch_curves_{session}"] = _curves(subset, session, None, target)
+    figures["epoch_near_choice"] = _paired(fields["contrasts"], session_ids, target)
+    if target != "choice":
+        return {f"{target}_{key}": figure for key, figure in figures.items()}
     return figures
 
 
@@ -49,9 +51,9 @@ def _axes(title: str):
     return fig, axes
 
 
-def _curves(scores: pd.DataFrame, title: str, roster_size: int | None):
+def _curves(scores: pd.DataFrame, title: str, roster_size: int | None, target: str):
     """Plot saved bin-wise scores or matched-session medians, returning one Figure."""
-    fig, axes = _axes("Choice decoding across the trial  |  " + title)
+    fig, axes = _axes(f"{target.capitalize()} decoding across the trial  |  " + title)
     for row, region in enumerate(REGIONS):
         for col, group in enumerate(GROUPS):
             ax = axes[row, col]
@@ -79,9 +81,9 @@ def _curves(scores: pd.DataFrame, title: str, roster_size: int | None):
     return fig
 
 
-def _paired(contrasts: pd.DataFrame, session_ids: list[str]):
+def _paired(contrasts: pd.DataFrame, session_ids: list[str], target: str):
     """Plot session-level mean bin accuracies and annotate within-session differences in points."""
-    fig, axes = _axes("Choice decoding within 200 ms of choice")
+    fig, axes = _axes(f"{target.capitalize()} decoding within 200 ms of choice")
     positions = np.arange(4)
     for row, region in enumerate(REGIONS):
         for col, group in enumerate(GROUPS):

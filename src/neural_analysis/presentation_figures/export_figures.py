@@ -40,9 +40,9 @@ def read_panels(manifest: Path, group: str, theme: str = "light") -> tuple[dict,
             "font.size": 12, "axes.titlesize": 14, "axes.labelsize": 12, "figure.max_open_warning": 0}):
         if group == "epoch decoding":
             from .epoch_plotting import render_epochs
-            fields, _ = results.load_result(manifest.parent / data["archives"]["epoch_decoding"],
+            fields, meta = results.load_result(manifest.parent / data["archives"]["epoch_decoding"],
                                             keys=("scores", "contrasts", "medians"))
-            return render_epochs(fields, data["session_ids"]), {}
+            return render_epochs(fields, data["session_ids"], meta.get("target", "choice")), {}
         if data["kind"] == "session":
             return _session_panels(manifest, data, group, theme)
         fields, meta = results.load_result(manifest.parent / data["archives"]["cohort"])

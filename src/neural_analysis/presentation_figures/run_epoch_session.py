@@ -37,7 +37,7 @@ def reference_archive(manifest: Path | None, session_id: str) -> Path | None:
 
 
 def run_epoch_session(metadata_path: Path, reference_manifest: Path | None = None, *,
-                      rerun: bool = False, dry_run: bool = False) -> dict:
+                      target: str = "choice", rerun: bool = False, dry_run: bool = False) -> dict:
     """Run or inspect one live metadata Path. Return status, manifest Path string and timing in seconds."""
     started = perf_counter()
     inspected = preparation.preflight(metadata_path)
@@ -50,7 +50,7 @@ def run_epoch_session(metadata_path: Path, reference_manifest: Path | None = Non
             package.parent / "population_decoding" / name for name in ("modeling.py", "features.py", "targets.py")]:
         scientific.update(path.read_bytes())
     reference_id = [str(manifest), archive.stat().st_mtime_ns, archive.stat().st_size] if archive else None
-    configuration = dict(version=epoch.VERSION, sources=inspected.meta["sources"], roles=inspected.probe_roles,
+    configuration = dict(target=target, version=epoch.VERSION, sources=inspected.meta["sources"], roles=inspected.probe_roles,
                          reference=reference_id, scientific_code=scientific.hexdigest())
     identity = hashlib.sha256(json.dumps(configuration, sort_keys=True).encode()).hexdigest()
     report = dict(session_id=inspected.session_id, metadata=str(metadata_path), identity=identity, manifest=None)
@@ -71,11 +71,11 @@ def run_epoch_session(metadata_path: Path, reference_manifest: Path | None = Non
             reference = None
             if archive:
                 fields, header = results.load_result(archive, keys=("probabilities", "folds", "classes"))
-                reference = epoch.compatible_reference(prepared, fields, header)
+                reference = epoch.compatible_reference(prepared, fields, header, target)
                 del fields
             origin = str(archive) if reference is not None else "computed on full window"
             with threadpool_limits(limits=1):
-                fields = epoch.compute_epoch_decoding(prepared, reference)
+                fields = epoch.compute_epoch_decoding(prepared, reference, target=target)
             header = dict(configuration, producer="epoch_decoding.compute_epoch_decoding", identity=identity,
                           session_id=prepared.session_id, unit_ids=prepared.unit_ids, reference_origin=origin,
                           seed=None, parameters=dict(epochs_bins=epoch.EPOCHS, width_ms=100, model=dict(LOGISTIC_PARAMETERS),
@@ -86,7 +86,7 @@ def run_epoch_session(metadata_path: Path, reference_manifest: Path | None = Non
             results.save_result(directory / "epoch_decoding.npz", fields, header)
             elapsed = perf_counter() - started
             peak = resource.getrusage(resource.RUSAGE_SELF).ru_maxrss
-            summary = [f"# Epoch-trained choice decoding | {prepared.session_id}", "",
+            summary = [f"# Epoch-trained {target} decoding | {prepared.session_id}", "",
                        "run_epoch_session.py (batch entry run_epoch_batch.py) compares equally long training epochs.",
                        f"Evaluated {len(fields['trial_ids'])} choices. Full-window reference from {origin}.", ""]
             for row in fields["contrasts"].query("group == 'overall'").itertuples():
@@ -109,10 +109,11 @@ def main() -> None:
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--session-metadata", required=True, type=Path)
     parser.add_argument("--reference-manifest", type=Path)
+    parser.add_argument("--target", choices=("choice", "context"), default="choice")
     parser.add_argument("--dry-run", action="store_true")
     parser.add_argument("--rerun", action="store_true")
     args = parser.parse_args()
-    print(json.dumps(run_epoch_session(args.session_metadata, args.reference_manifest, dry_run=args.dry_run,
+    print(json.dumps(run_epoch_session(args.session_metadata, args.reference_manifest, target=args.target, dry_run=args.dry_run,
                                        rerun=args.rerun), indent=2))
 
 
