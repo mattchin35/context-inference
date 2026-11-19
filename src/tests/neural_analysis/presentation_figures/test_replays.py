@@ -100,6 +100,58 @@ def test_outcome_padding_retains_intervening_nonordinary_rows(replay_source):
     assert 21 not in set(result["tracks"].row_position)
 
 
+@pytest.mark.parametrize(("later_repeats", "removed_event", "tail_shift", "expected"), [
+    (2, None, 32, 24),
+    (2, None, 1, 12),  # First new-block choices are equidistant from the midpoint.
+    (1, None, 32, 12),
+    (4, None, 32, 12),  # Three choices after delivery would cross a third block.
+    (2, "later_switch", 32, 12),
+    (2, "later_padding_delivery", 32, 12),
+    (2, "both_switches", 32, 12),  # No preferred candidate. Keep the original fallback.
+])
+def test_ideal_transition_prefers_complete_two_block_excerpt_near_midpoint(
+    replay_source, later_repeats, removed_event, tail_shift, expected,
+):
+    """Use two competing transitions, testing elapsed-time rank and factual markers."""
+    from src.neural_analysis.presentation_figures.replays import compute_replays
+
+    trials = replay_source.trials
+    trials.loc[30:, ["start_time", "choice_time"]] += tail_shift
+    replay_source.events.loc[replay_source.events.Time.ge(190.2), "Time"] += tail_shift
+    final = 24 + later_repeats
+    trials.loc[24:final - 1, ["action", "reward", "correct"]] = [0, 0, 0]
+    trials.loc[final, ["action", "reward", "correct"]] = [1, 1, 1]
+    ordinary = trials.experimenter_reward_given.eq(0)
+    replay_source.choices = trials.loc[ordinary]
+    replay_source.targets = build_population_targets(
+        trials.state_int, trials.action, trials.reward, trials.experimenter_reward_given,
+    )
+    replay_source.condition_masks.update(
+        correct_rewarded=ordinary & trials.correct.eq(1) & trials.reward.eq(1),
+        omission=ordinary & trials.correct.eq(1) & trials.reward.eq(0),
+        incorrect=ordinary & trials.correct.eq(0),
+    )
+    events = replay_source.events
+    switch_rows = {"later_switch": [24], "both_switches": [12, 24]}.get(removed_event, [])
+    for row in switch_rows:
+        logged = events.Event.eq("enter_left_patch") & np.isclose(
+            events.Time, trials.start_time.iloc[row] - .1,
+        )
+        events = events.loc[~logged]
+    if removed_event == "later_padding_delivery":
+        events = events.loc[~events.Time.between(trials.choice_time.iloc[29], trials.choice_time.iloc[29] + .1)]
+    added = pd.DataFrame({"Time": trials.choice_time.iloc[[9, final]].to_numpy() + .05,
+                          "Event": ["pump2 reward_amount: 3", "pump2 reward_amount: 3"]})
+    replay_source.events = pd.concat([events, added]).sort_values("Time").assign(
+        elapsed_s=lambda frame: frame.Time - replay_source.time_origin_s,
+    )
+    result = compute_replays(replay_source)
+    ideal = result["trials"].query("motif == 'ideal_transition' and in_motif")
+    assert ideal.row_position.iloc[1] == expected
+    episode = result["episodes"].query("motif == 'ideal_transition'").iloc[0]
+    assert episode.reason == ("switch_timestamp_unrecorded" if removed_event == "both_switches" else "")
+
+
 def test_tracks_share_fixed_held_out_block_fit_and_width_specific_bins(replay_source, monkeypatch):
     """Purging drops overlapping row 12, and right is probability column zero."""
     from src.neural_analysis.presentation_figures import replays
