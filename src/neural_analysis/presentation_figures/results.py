@@ -79,14 +79,14 @@ def complete_run(directory: Path, *, kind: str, identity: str, session_ids: list
     return path
 
 
-def discover_runs(root: Path, identity: str | None = None) -> list[Path]:
+def discover_runs(root: Path, identity: str | None = None, *, prefix: str = "presentation_figures") -> list[Path]:
     """Return newest-first completed manifest Paths under an analysis run root.
 
     Optional identity selects compatible scientific inputs. Skip interrupted
     or incomplete runs. Inspect only the manifest and archive file presence.
     """
     matches = []
-    for path in sorted(Path(root).glob("presentation_figures_*/manifest.json"), reverse=True):
+    for path in sorted(Path(root).glob(f"{prefix}_*/manifest.json"), reverse=True):
         try:
             data = json.loads(path.read_text())
             if data["analysis_version"] != ANALYSIS_VERSION or data["schema_version"] != SCHEMA_VERSION:

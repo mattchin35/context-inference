@@ -101,13 +101,16 @@ class PreparedChoices:
 
 def prepare_choices(
     metadata_path: Path | str, *, probe_roles: dict[str, str] | None = None,
+    window_keys: tuple = WINDOW_KEYS,
 ) -> PreparedChoices:
     """Load a live metadata path and return joint choice counts at fixed widths.
 
     Optional roles map PFC/HPC to distinct metadata probe keys. Each raw
-    population loads at most once. See PreparedChoices for axes and units.
+    population loads at most once. window_keys selects (bounds in s, width in ms)
+    from WINDOW_KEYS. See PreparedChoices for axes and units.
     """
     prepared = preflight(metadata_path, probe_roles=probe_roles)
+    prepared = replace(prepared, windows={key: prepared.windows[key] for key in window_keys})
     if not any(len(window.row_positions) for window in prepared.windows.values()):
         return prepared
 

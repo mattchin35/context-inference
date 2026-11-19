@@ -1,6 +1,18 @@
 # Epoch-trained choice decoding
 
-**Proposed scope for review.** Test whether a decoder trained around choice reads out chosen side better at that time than equally sized earlier and later training epochs. Start with all eligible ordinary choices, PFC and HPC separately, 100-ms unsmoothed bins, all manually labeled good units, and the four existing evaluation groups. The experimental unit for the cross-session display is one recording session of CT026.
+Test whether a decoder trained around choice reads out chosen side better at that time than equally sized earlier and later training epochs. Use all eligible ordinary choices, PFC and HPC separately, 100-ms unsmoothed bins, all manually labeled good units, and the four existing evaluation groups. The experimental unit for the cross-session display is one recording session of CT026.
+
+## Running the analysis
+
+Run from the repository root. Supply the reviewed Figures 1-6 session manifest to reuse its full-window predictions. The batch command takes the reviewed Figures 7-8 cohort manifest, which supplies both the session list and those reference manifests.
+
+```bash
+uv run python -m src.neural_analysis.presentation_figures.run_epoch_session --session-metadata "$SESSION_METADATA" --reference-manifest "$PRESENTATION_MANIFEST"
+uv run python -m src.neural_analysis.presentation_figures.run_epoch_batch --cohort-manifest "$PRESENTATION_COHORT_MANIFEST" --output-root "$COHORT_OUTPUT_ROOT"
+uv run python -m src.neural_analysis.presentation_figures.export_figures --manifest "$EPOCH_MANIFEST" --output-dir "$FIGURE_DIRECTORY" --theme light
+```
+
+Both computation commands accept `--dry-run` and `--rerun`. Each prints its resulting manifest path. The saved-results presentation view can open a session or cohort epoch manifest directly.
 
 ## Scientific contract
 
