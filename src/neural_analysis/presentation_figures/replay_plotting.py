@@ -2,7 +2,7 @@
 
 from __future__ import annotations
 
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from textwrap import fill
 
 import matplotlib.pyplot as plt
@@ -98,9 +98,41 @@ def _replay_views(replay: dict, movement: dict, meta: dict) -> dict[str, _Replay
     views = {}
     for episode in replay.get("episodes", pd.DataFrame()).itertuples(index=False):
         views[f"figure4_{episode.motif}"] = _regional_view(replay, episode, session)
+        activity = replay.get("activity")
+        if activity is not None and not activity.empty:
+            groups = activity.loc[activity.motif.eq(episode.motif)].groupby(["target", "group_size"])
+            for (target, size), samples in groups:
+                base = views[f"figure4_{episode.motif}"]
+                key = f"neural_{episode.motif}_{target}_top{size}"
+                views[key] = _neural_view(base, target, size, samples)
     if "replay_tracks" in movement:
         views["movement"] = _movement_view(movement, meta, session)
     return views
+
+
+def _neural_view(base: _Replay, target: str, size: int, samples: pd.DataFrame) -> _Replay:
+    """Combine reviewed behavior/probability and selected population means in elapsed seconds."""
+    lanes = ("Recorded behavior", "PFC probability", "PFC activity (SD)", "HPC probability", "HPC activity (SD)")
+    traces = [t for t in base.traces if t.lane == 0]
+    for trace in base.traces:
+        if trace.width_ms == 100 and trace.series.split(":")[1] == target:
+            traces.append(replace(trace, lane=1 if trace.lane == 1 else 3,
+                                  color=trace.color if target == "outcome" else PALETTE[0]))
+    for (region, code), rows in samples.groupby(["region", "class_id"]):
+        name = OUTCOMES[code] if target == "outcome" else ("Right", "Left")[code]
+        count = int(rows.n_units.iloc[0])
+        traces.append(_bin_trace(2 if region == "PFC" else 4, f"{region}:activity:{code}",
+                                 f"{region} {name} ({count})", PALETTE[code],
+                                 (rows.bin_left_elapsed_s, rows.bin_right_elapsed_s), rows.mean_z, rows.trial_id, 100))
+    return replace(base, title=f"{base.title} | {target.capitalize()} | Top {size} per group",
+                   lanes=lanes, traces=tuple(traces), widths_ms=(100,),
+                   caption=base.caption + " Activity is the unweighted mean of training-standardized firing rates.")
+
+
+def _activity_limit(view: _Replay) -> float:
+    """Return symmetric SD limit covering both regions' visible activity."""
+    values = [abs(v) for trace in view.traces if ":activity:" in trace.series for v in trace.y if v is not None]
+    return max(values, default=1.) * 1.05 or 1.
 
 
 def _regional_view(fields: dict, episode: object, session: str) -> _Replay:
@@ -260,8 +292,8 @@ def _interactive(view: _Replay, theme: str) -> go.Figure:
     dark = theme == "dark"
     ink, paper = ("white", "#15191f") if dark else ("#17232f", "white")
     figure = make_subplots(
-        rows=max(1, len(view.lanes)), cols=1, shared_xaxes=True, vertical_spacing=.1,
-        row_heights=[1., 1.15, 1.15] if view.lanes else None,
+        rows=max(1, len(view.lanes)), cols=1, shared_xaxes=True, vertical_spacing=.06 if len(view.lanes) == 5 else .1,
+        row_heights=[1.] + [1.15]*(len(view.lanes)-1) if view.lanes else None,
     )
     default_width = view.widths_ms[0] if view.widths_ms else None
     for trace in view.traces:
@@ -269,7 +301,7 @@ def _interactive(view: _Replay, theme: str) -> go.Figure:
             x=trace.x, y=trace.y, name=trace.label, text=trace.detail,
             meta={"series": trace.series, "width_ms": trace.width_ms},
             visible=trace.width_ms in (None, default_width),
-            showlegend=trace.lane != 2 or not view.regional,
+            showlegend=len(view.lanes) == 5 or trace.lane != 2 or not view.regional,
             legendgroup=trace.label,
             hovertemplate="%{text}<extra>%{fullData.name}</extra>" if trace.kind == "event"
             else "%{text}<br>%{y:.3f}<extra>%{fullData.name}</extra>",
@@ -297,17 +329,21 @@ def _interactive(view: _Replay, theme: str) -> go.Figure:
         figure.update_xaxes(title_text="Elapsed session time (s)", row=len(view.lanes), col=1)
     if view.regional:
         figure.update_yaxes(range=[-.025, 1.025], row=2, col=1)
-        figure.update_yaxes(range=[-.025, 1.025], row=3, col=1)
+        figure.update_yaxes(range=[-.025, 1.025], row=4 if len(view.lanes)==5 else 3, col=1)
+    if len(view.lanes) == 5:
+        limit = _activity_limit(view)
+        for row in (3, 5):
+            figure.update_yaxes(range=[-limit, limit], zeroline=True, row=row, col=1)
     if view.observed:
         figure.update_layout(barmode="stack")
         figure.update_xaxes(tickvals=[t for t, _ in view.observed],
                             ticktext=[f"{t:.1f}<br>{label}" for t, label in view.observed],
-                            row=3, col=1)
+                            row=len(view.lanes), col=1)
     if view.extent is not None:
         figure.update_xaxes(range=list(view.extent))
     figure.update_xaxes(showspikes=True, spikemode="across", spikesnap="cursor", spikecolor=ink)
     title = view.title + (f" | {default_width} ms decoder" if view.widths_ms else "")
-    if view.widths_ms:
+    if len(view.widths_ms) > 1:
         buttons = [
             dict(label=f"{width} ms", method="update", args=[
                 {"visible": [trace.width_ms in (None, width) for trace in view.traces]},
@@ -321,7 +357,7 @@ def _interactive(view: _Replay, theme: str) -> go.Figure:
     figure.update_layout(
         title=title, template="plotly_dark" if dark else "plotly_white",
         paper_bgcolor=paper, plot_bgcolor=paper, font={"color": ink, "size": 14},
-        hovermode="x", hoversubplots="axis", height=740 if view.lanes else 240,
+        hovermode="x", hoversubplots="axis", height=990 if len(view.lanes)==5 else 740 if view.lanes else 240,
         margin={"l": 150, "b": 205 if view.lanes else 30, "t": 115, "r": 55},
         legend={"orientation": "h", "y": -.16, "yanchor": "top"},
         annotations=[dict(x=0, y=-.33 if view.lanes else .5, xref="paper", yref="paper",
@@ -343,8 +379,8 @@ def _static(view: _Replay, theme: str) -> Figure:
     with plt.style.context(style):
         figure, axes = plt.subplots(
             max(1, len(view.lanes)), 1, sharex=True, squeeze=False,
-            figsize=(12, 7 if view.lanes else 2.6),
-            height_ratios=[.85, 1.15, 1.15] if view.lanes else None,
+            figsize=(14, 10 if len(view.lanes)==5 else 7 if view.lanes else 2.6),
+            height_ratios=[.85] + [1.15]*(len(view.lanes)-1) if view.lanes else None,
         )
         axes = axes[:, 0]
         default_width = view.widths_ms[0] if view.widths_ms else None
@@ -379,7 +415,7 @@ def _static(view: _Replay, theme: str) -> Figure:
             if labels and (lane == 0 or view.regional and lane == 1):
                 axis.legend(handles, labels, loc="lower left", bbox_to_anchor=(0., 1.01),
                             fontsize=8, ncol=min(4, len(labels)), frameon=False)
-            elif labels and (lane != 2 or not view.regional):
+            elif labels and (len(view.lanes)==5 or lane != 2 or not view.regional):
                 axis.legend(handles, labels, loc="upper right", fontsize=8, ncol=min(4, len(labels)))
         if view.lanes:
             ticks, labels, limits = _behavior_axis(view.regional)
@@ -388,8 +424,13 @@ def _static(view: _Replay, theme: str) -> Figure:
         else:
             axes[0].set_axis_off()
         if view.regional:
-            for axis in axes[1:]:
-                axis.set_ylim(-.025, 1.025)
+            for i, axis in enumerate(axes[1:], 1):
+                if len(view.lanes)==5 and i in (2, 4):
+                    limit = _activity_limit(view)
+                    axis.set_ylim(-limit, limit)
+                    axis.axhline(0, color="gray", lw=.6)
+                else:
+                    axis.set_ylim(-.025, 1.025)
         if view.observed:
             axes[-1].set_xticks([t for t, _ in view.observed],
                                 [f"{t:.1f}\n{label}" for t, label in view.observed],

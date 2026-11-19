@@ -11,7 +11,7 @@ import matplotlib.pyplot as plt
 from . import results
 
 
-GROUPS = {"session": ("regional", "prediction", "replays"),
+GROUPS = {"neural_session": ("neural replay",), "session": ("regional", "prediction", "replays"),
           "epoch_session": ("epoch decoding",), "epoch_cohort": ("epoch decoding",),
           "cohort": ("regional", "prediction", "presentation examples")}
 
@@ -38,6 +38,15 @@ def read_panels(manifest: Path, group: str, theme: str = "light") -> tuple[dict,
         raise ValueError(f"Unknown presentation group or theme: {group}, {theme}")
     with plt.style.context("default" if theme == "light" else "dark_background"), plt.rc_context({
             "font.size": 12, "axes.titlesize": 14, "axes.labelsize": 12, "figure.max_open_warning": 0}):
+        if group == "neural replay":
+            from .replay_plotting import interactive_replays, render_replays
+            fields, meta = results.load_result(manifest.parent / data["archives"]["replays"])
+            static = render_replays(fields, {}, meta, theme)
+            for name in list(static):
+                if not name.startswith("neural_"):
+                    plt.close(static.pop(name))
+            controls = interactive_replays(fields, {}, meta, theme)
+            return static, {name: controls[name] for name in static}
         if group == "epoch decoding":
             from .epoch_plotting import render_epochs
             fields, meta = results.load_result(manifest.parent / data["archives"]["epoch_decoding"],

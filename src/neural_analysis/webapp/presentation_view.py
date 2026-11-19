@@ -18,6 +18,7 @@ def render_presentation_view(st, session) -> None:
     st.header("PFC and HPC presentation figures")
     runs = discover_runs(session.session_root / "analysis_runs")
     runs.extend(discover_runs(session.session_root / "analysis_runs", prefix="epoch_decoding"))
+    runs.extend(discover_runs(session.session_root / "analysis_runs", prefix="neural_replay"))
     override = st.text_input("Session or cohort manifest path", key="presentation_manifest_path")
     if override.strip():
         manifest = Path(override.strip()).expanduser()

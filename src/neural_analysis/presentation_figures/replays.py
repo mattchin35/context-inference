@@ -52,7 +52,7 @@ class Episode:
     repeat_count: int | None = None
 
 
-def compute_replays(prepared: PreparedChoices, *, ephys_rig: bool = True) -> dict[str, pd.DataFrame]:
+def compute_replays(prepared: PreparedChoices, *, ephys_rig: bool = True, group_sizes: tuple[int, ...] = ()) -> dict[str, pd.DataFrame]:
     """Return Figure 4 episode, trial, event, fit and probability tables.
 
     Logged events and original trial IDs are shared by widths. Display and bin
@@ -61,6 +61,7 @@ def compute_replays(prepared: PreparedChoices, *, ephys_rig: bool = True) -> dic
     on the electrophysiology rig, right pump2/left pump1 on the other rig).
     """
     tables = {name: [] for name in TABLE_COLUMNS}
+    neural = {"selection": [], "activity": []}
     all_rows = np.arange(len(prepared.trials))
     delivered_s = recorded_deliveries(prepared, all_rows, ephys_rig=ephys_rig)
     choice_rows = prepared.choices.row_position.to_numpy(dtype=int)
@@ -94,11 +95,13 @@ def compute_replays(prepared: PreparedChoices, *, ephys_rig: bool = True) -> dic
         tables["trials"].extend(excerpt.to_dict("records"))
         tables["events"].extend(_excerpt_events(prepared, motif, episode, excerpt, left_s, right_s))
         tables["held_out_blocks"].extend(dict(motif=motif, block_id=block) for block in blocks)
-        fits, tracks = _fit_tracks(prepared, motif, episode.display_rows, blocks)
+        fits, tracks = _fit_tracks(prepared, motif, episode.display_rows, blocks, neural=neural, sizes=group_sizes)
         tables["fits"].extend(fits)
         tables["tracks"].extend(tracks)
 
     fields = {name: pd.DataFrame(rows, columns=TABLE_COLUMNS[name]) for name, rows in tables.items()}
+    if group_sizes:
+        fields.update({name: pd.DataFrame(rows) for name, rows in neural.items()})
     fields["classes"] = class_table(prepared)
     fields["pump_mapping"] = pd.DataFrame([dict(
         ephys_rig=ephys_rig, right="pump3" if ephys_rig else "pump2",
@@ -345,12 +348,12 @@ def _excerpt_events(prepared: PreparedChoices, motif: str, episode: Episode, row
 
 
 def _fit_tracks(prepared: PreparedChoices, motif: str, displayed_rows: np.ndarray,
-                blocks: np.ndarray) -> tuple[list[dict], list[dict]]:
+                blocks: np.ndarray, *, widths=WIDTHS_MS, neural=None, sizes=()) -> tuple[list[dict], list[dict]]:
     """Fit fixed per-track models, returning fit rows and elapsed probability bins."""
     targets = ("outcome",) if motif == "four_outcome" else ("choice", "context")
     fit_rows, tracks = [], []
     trials = prepared.trials
-    for width_ms in WIDTHS_MS:
+    for width_ms in widths:
         window = prepared.windows[REGIONAL_WINDOW_S, width_ms]
         rows = window.row_positions
         times_s = numeric_column(trials.choice_time.iloc[rows])
@@ -384,10 +387,14 @@ def _fit_tracks(prepared: PreparedChoices, motif: str, displayed_rows: np.ndarra
                     if not reason:
                         probabilities = predict_readout(counts[display, bin_start:] / (width_ms / 1000),
                                                         unit_ids, fitted)[0]
-                        tracks.extend(_track_rows(
+                        bin_rows = _track_rows(
                             identity, rows[display], trials.cur_trial.iloc[rows[display]].to_numpy(),
                             times_s[display] - prepared.time_origin_s, edges, probabilities,
-                        ))
+                        )
+                        tracks.extend(bin_rows)
+                        if neural is not None and sizes and width_ms == 100:
+                            from .neural_replay import append_activity
+                            append_activity(neural, identity, fitted, counts[display, bin_start:] / .1, sizes, bin_rows)
                 fit_rows.append(dict(**identity, n_train=len(supervised), n_held_out=len(held_out),
                                      n_purged=int(eligible[purged].sum()), reason=reason))
     return fit_rows, tracks
