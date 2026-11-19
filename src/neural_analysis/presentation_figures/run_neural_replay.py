@@ -14,6 +14,7 @@ from threadpoolctl import threadpool_limits
 
 from . import preparation, results
 from .neural_replay import reconstruct
+from .neural_heatmap import attach_units
 from .replays import MOTIFS
 from .export_figures import export_figures, read_manifest
 
@@ -23,7 +24,7 @@ def run_session(manifest: Path, *, sizes: tuple[int, ...] = (5, 10), motif: str 
     """Publish or reuse a session-local neural replay manifest for the requested ranked group sizes."""
     start = perf_counter()
     source = read_manifest(manifest)
-    if source["kind"] != "session":
+    if source["kind"] not in ("session", "neural_session"):
         raise ValueError("Expected a reviewed presentation session")
     sizes = tuple(dict.fromkeys(sizes))
     if not sizes or any(type(k) is not int or k < 1 for k in sizes):
@@ -35,8 +36,12 @@ def run_session(manifest: Path, *, sizes: tuple[int, ...] = (5, 10), motif: str 
     if (inspection.meta["sources"] != header["sources"] or inspection.unit_ids != header["unit_ids"]
             or source["session_ids"] != [inspection.session_id] or header["identity"] != source["identity"]):
         raise ValueError("Reviewed session inputs or ordered units have changed")
+    upgrading = source["kind"] == "neural_session"
+    if upgrading:
+        motif = saved["episodes"].motif.iloc[0]
+        sizes = tuple(sorted(map(int, saved["activity"].group_size.unique())))
     config = dict(parent=str(manifest.resolve()), parent_identity=source["identity"], sizes=sizes, motif=motif,
-                  width_ms=100, version="neural-replay-v1", archive_mtime_ns=archive.stat().st_mtime_ns)
+                  width_ms=100, version="neural-replay-v2", archive_mtime_ns=archive.stat().st_mtime_ns)
     digest = hashlib.sha256(json.dumps(config, sort_keys=True).encode())
     for name in ("run_neural_replay.py", "neural_replay.py", "replays.py", "decoding.py"):
         digest.update(Path(__file__).with_name(name).read_bytes())
@@ -54,13 +59,15 @@ def run_session(manifest: Path, *, sizes: tuple[int, ...] = (5, 10), motif: str 
             prepared = preparation.prepare_choices(metadata, probe_roles=header["probe_roles"],
                                                     window_keys=((preparation.REGIONAL_WINDOW_S, 100),))
             with threadpool_limits(limits=1):
-                fields = reconstruct(prepared, saved, motif, sizes)
+                base = saved if upgrading else reconstruct(prepared, saved, motif, sizes)
+                fields = attach_units(prepared, base)
             meta = dict(header, identity=identity, producer="neural_replay.reconstruct", parameters=config,
-                        units=dict(header["units"], mean_z="training SD"), seed=None)
+                        units=dict(header["units"], mean_z="training SD", unit_z="training SD"), seed=None)
+            meta["axes"] = dict(header["axes"], unit_z=["selection row", "heatmap_rows", "100 ms bin"])
             results.save_result(directory / "replays.npz", fields, meta)
             summary = (f"# Neural replay for {prepared.session_id}\n\n"
-                       f"run_neural_replay.py reconstructed {motif} from the reviewed replay. "
-                       f"Verified 100 ms probabilities and computed mean standardized activity for sizes {sizes}.\n")
+                       f"run_neural_replay.py prepared {motif} from the reviewed replay. "
+                       f"Verified individual 100 ms unit rows against saved mean activity for sizes {sizes}.\n")
             (directory / "summary.md").write_text(summary)
             log.write(f"Finished in {perf_counter()-start:.2f} s\n")
             return results.complete_run(directory, kind="neural_session", identity=identity,

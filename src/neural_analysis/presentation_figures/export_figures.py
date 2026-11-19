@@ -41,6 +41,9 @@ def read_panels(manifest: Path, group: str, theme: str = "light") -> tuple[dict,
         if group == "neural replay":
             from .replay_plotting import interactive_replays, render_replays
             fields, meta = results.load_result(manifest.parent / data["archives"]["replays"])
+            if "unit_z" in fields:
+                from .neural_heatmap import render_heatmaps
+                return render_heatmaps(fields, meta["session_id"], theme)
             static = render_replays(fields, {}, meta, theme)
             for name in list(static):
                 if not name.startswith("neural_"):
