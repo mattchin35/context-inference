@@ -39,19 +39,78 @@ def render_heatmaps(fields: dict, session: str, theme: str) -> tuple[dict, dict]
     """Build PNG and hoverable heatmap figures from one saved motif, with shared limits in training SD."""
     rows = fields["heatmap_rows"]
     trials = fields["trials"].set_index("row_position").loc[rows]
-    side = {0: "R", 1: "L"}
-    labels = [f"{int(t.trial_id)}<br>Ctx {side.get(t.context,'?')} · {side.get(t.choice,'?')}{'+' if t.outcome in (0,1) else '−' if t.outcome in (2,3) else '?'}"
-              for t in trials.itertuples()]
+    labels = trials.trial_id.astype(int).astype(str).tolist()
+    strip = behavior_strip(trials, fields["events"], fields["unit_z"].shape[-1])
     # A fixed robust display limit keeps sparse bursts from washing out the means.
     limit = max(1., float(np.ceil(np.percentile(abs(fields["unit_z"]), 98)))) if fields["unit_z"].size else 1.
     static, controls = {}, {}
     for (target, size), samples in fields["activity"].groupby(["target", "group_size"]):
         key = f"heatmap_{fields['episodes'].motif.iloc[0]}_{target}_top{size}"
-        static[key], controls[key] = _panel(fields, samples, target, size, session, labels, limit, theme)
+        static[key], controls[key] = _panel(fields, samples, target, size, session, labels, limit, theme, strip)
     return static, controls
 
 
-def _panel(fields, samples, target, size, session, labels, limit, theme):
+def behavior_strip(trials: pd.DataFrame, events: pd.DataFrame, bins: int) -> dict:
+    """Project elapsed-second events onto consecutive 100 ms trial windows in bin units.
+
+    Return context step coordinates (right=0, left=1), choice positions by reward
+    status, chosen sides, and in-window pump positions on the same display axis.
+    """
+    logged = events.loc[events.event.eq("context")].sort_values("elapsed_s")
+    times = logged.elapsed_s.to_numpy()
+    sides = logged.label.map({"right": 0, "left": 1}).to_numpy()
+    offset = 10 if bins == 20 else 0
+    centers = np.arange(len(trials))*bins + offset
+    x, y, deliveries = [], [], []
+    for center, trial in zip(centers, trials.itertuples()):
+        start = trial.choice_elapsed_s - offset / 10
+        stop = start + bins / 10
+        first, last = np.searchsorted(times, [start, stop], side="right")
+        state = sides[first-1] if first else trial.context
+        x.append(center-offset)
+        y.append(state)
+        for event in range(first, last):
+            edge = center-offset + (times[event]-start)*10
+            x.extend([edge, edge])
+            y.extend([state, sides[event]])
+            state = sides[event]
+        x.append(center-offset+bins)
+        y.append(state)
+        if start <= trial.delivery_elapsed_s < stop:
+            deliveries.append(center + 10*(trial.delivery_elapsed_s-trial.choice_elapsed_s))
+    strip = dict(context=(x, y), delivery=deliveries)
+    for name, codes in (("rewarded", (0,1)), ("unrewarded", (2,3))):
+        mask = trials.outcome.isin(codes)
+        strip[name] = centers[mask]
+        strip[name+"_side"] = trials.choice[mask].to_numpy()
+    return strip
+
+
+def _draw_behavior(ax, web, row: int, strip: dict, theme: str) -> None:
+    """Draw identical behavioral symbols on static and interactive trial-bin axes."""
+    x, y = strip["context"]
+    context = np.asarray(y) + 3
+    ink = "#e9eff5" if theme == "dark" else "#22374a"
+    ax.plot(x, context, color="#387cba", linewidth=2)
+    web.add_trace(go.Scatter(x=x,y=context,mode="lines",line=dict(color="#387cba"),
+                             name="Active context",showlegend=False),row=row,col=1)
+    for name, symbol in (("rewarded","circle"), ("unrewarded","circle-open"), ("delivery","diamond")):
+        xs = strip[name]
+        ys = np.full(len(xs), -1.3) if name=="delivery" else strip[name+"_side"]
+        color = "#188b67" if name=="delivery" else ink
+        ax.plot(xs,ys,linestyle="none",marker="D" if name=="delivery" else "o",ms=6,
+                markeredgecolor=color,markerfacecolor="none" if name=="unrewarded" else color,clip_on=False)
+        web.add_trace(go.Scatter(x=xs,y=ys,mode="markers",cliponaxis=False,
+                                 marker=dict(symbol=symbol,color=color,size=9,line=dict(width=1.5,color=color)),
+                                 name=name.capitalize(),showlegend=row==1),row=row,col=1)
+    ticks = [-1.3,0,1,3,4]
+    names = ["Delivery", "Right choice", "Left choice", "Right context", "Left context"]
+    ax.set_yticks(ticks,names,fontsize=9)
+    ax.set_ylim(-1.9,4.65)
+    web.update_yaxes(tickvals=ticks,ticktext=names,range=[-1.9,4.65],row=row,col=1)
+
+
+def _panel(fields, samples, target, size, session, labels, limit, theme, strip):
     """Return static and interactive figures for one target and group size; columns index trial bins."""
     classes = [(1, "Left"), (0, "Right")] if target != "outcome" else list(enumerate(
         ("Left rewarded", "Right rewarded", "Left unrewarded", "Right unrewarded")))
@@ -61,6 +120,8 @@ def _panel(fields, samples, target, size, session, labels, limit, theme):
     blocks = []
     selection = fields["selection"]
     for region in ("PFC", "HPC"):
+        if region == "PFC" or size >= 10:
+            blocks.append(("Recorded behavior", None, None, []))
         probs = fields["tracks"].query("region == @region and target == @target").groupby("row_position").mean(numeric_only=True)
         blocks.append((f"{region} · decoder probability", None, probs, []))
         for code, name in classes:
@@ -70,7 +131,7 @@ def _panel(fields, samples, target, size, session, labels, limit, theme):
             # Two contiguous cells give the single mean stripe twice the height.
             matrix = np.vstack((z, subset.mean_z.to_numpy(), subset.mean_z.to_numpy()))
             blocks.append((f"{region} · {name}-{target} favoring", matrix, None, list(members.unit_id)))
-    heights = [3 if m is None else len(m) for _,m,_,_ in blocks]
+    heights = [7 if name == "Recorded behavior" else 3 if m is None else len(m) for name,m,_,_ in blocks]
     title = f"{session}   |   {target.capitalize()} replay   |   Top {size} per population"
     fig, axes = plt.subplots(len(blocks), 1, figsize=(15, 3.5+sum(heights)*.20),
                              gridspec_kw={"height_ratios": heights})
@@ -81,12 +142,17 @@ def _panel(fields, samples, target, size, session, labels, limit, theme):
     for i,(ax,(name,matrix,probs,ids)) in enumerate(zip(axes,blocks)):
         row = i+1
         ax.set_title(name, loc="left", fontsize=11, fontweight="bold", pad=3)
-        if matrix is None:
+        if name == "Recorded behavior":
+            _draw_behavior(ax, web, row, strip, theme)
+        elif matrix is None:
             for code in (range(4) if bins==10 else [0]):
                 y = probs[f"p_{code}"].reindex(fields["heatmap_rows"])
                 label = classes[code][1] if bins==10 else "P(right)"
-                ax.plot(centers,y,"o",ms=4,label=label)
-                web.add_trace(go.Scatter(x=centers,y=y,mode="markers",name=label,showlegend=i==0),row=row,col=1)
+                color = ("#3679bd","#d96d20","#188b67","#ab56a2")[code]
+                ax.plot(centers,y,"o",ms=4,label=label,color=color)
+                web.add_trace(go.Scatter(x=centers,y=y,mode="markers",name=label,marker_color=color,showlegend=i==1 and bins==10),row=row,col=1)
+            if bins == 10:
+                ax.legend(loc="upper left",bbox_to_anchor=(0,-.06),ncol=4,frameon=False,fontsize=8)
             ax.set_ylim(-.08,1.08)
             ax.set_yticks([0,1])
             ax.set_ylabel("P(right)" if bins==20 else "P")
@@ -118,13 +184,13 @@ def _panel(fields, samples, target, size, session, labels, limit, theme):
     web.update_xaxes(showticklabels=False,range=[0,width])
     web.update_xaxes(side="top",tickvals=header,ticktext=labels,showticklabels=True,row=1,col=1)
     caption = ("Each trial spans −1 to +1 s; dotted line marks choice." if bins==20 else "Each trial spans 0 to +1 s after choice.")
-    caption += f" Bins are 100 ms. Header shows context, chosen side and reward (+/−). Color saturates at ±{limit:g} training SD."
-    fig.text(.12,.02,caption,fontsize=10)
+    caption += f" Bins are 100 ms. Filled circle = rewarded choice; open circle = unrewarded choice; diamond = logged delivery. Color saturates at ±{limit:g} training SD."
+    fig.text(.12,.02,caption,fontsize=9)
     fig.colorbar(image,cax=fig.add_axes([.935,.34,.012,.29]),label="Activity (training SD)",extend="both")
     web.update_layout(title=title,template="plotly_dark" if theme=="dark" else "plotly_white",
                       height=int(430+sum(heights)*21),margin=dict(t=155,b=90,l=115,r=80),
                       coloraxis=dict(colorscale="RdBu_r",cmin=-limit,cmax=limit,colorbar=dict(title="SD",len=.32)),
-                      legend=dict(orientation="h",y=1.10))
+                      legend=dict(orientation="h",y=1.055))
     web.layout.annotations[0].update(yshift=42)
     web.add_annotation(text=caption,x=.5,y=-.045,xref="paper",yref="paper",showarrow=False)
     return fig,web
