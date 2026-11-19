@@ -138,3 +138,33 @@ def test_common_support_median_weights_sessions_equally():
     median = common_medians(table)
     assert median.n_sessions.eq(2).all()
     assert median.balanced_accuracy.eq(.5).all()
+
+
+def test_context_signal_and_action_signal_on_errors(synthetic_presentation_roster):
+    """Synthetic right/left counts separate context from action on incorrect trials."""
+    from src.neural_analysis.presentation_figures.epoch_decoding import compute_epoch_decoding
+    prepared = preparation.prepare_choices(synthetic_presentation_roster[-1], window_keys=(KEY,))
+    window = prepared.windows[KEY]
+    for region, column in [("HPC", "state_int"), ("PFC", "action")]:
+        code = prepared.trials[column].to_numpy()[window.row_positions]
+        counts = window.counts[region]
+        counts[:] = 0
+        counts[:, :, 0] = 8 * code[:, None]
+        counts[:, :, 1] = 8 * (1 - code[:, None])
+    fields = compute_epoch_decoding(prepared, target="context")
+    scores = fields["scores"].query("group == 'incorrect'")
+    assert scores.loc[scores.region.eq("HPC"), "balanced_accuracy"].eq(1).all()
+    assert scores.loc[scores.region.eq("PFC"), "balanced_accuracy"].eq(0).all()
+    assert fields["folds"].train_blocks_left.min() > 0
+    assert fields["folds"].test_blocks_right.min() > 0
+
+
+def test_context_runner_labels_exclusion_and_cache(synthetic_presentation_session):
+    from src.neural_analysis.presentation_figures.run_epoch_session import run_epoch_session
+    from src.neural_analysis.presentation_figures.export_figures import export_figures
+    report = run_epoch_session(synthetic_presentation_session, target="context")
+    assert report["identity"] != run_epoch_session(synthetic_presentation_session, dry_run=True)["identity"]
+    path = Path(report["manifest"])
+    fields, meta = results.load_result(path.parent / "epoch_decoding.npz")
+    assert meta["target"] == "context" and 2 not in fields["row_positions"]
+    assert all("context" in p.name for p in export_figures(path, path.parent / "plots"))
