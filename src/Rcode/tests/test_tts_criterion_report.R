@@ -215,7 +215,7 @@ test_tts_criterion_saved_report <- function() {
       observed <- make_tts_criterion_report_fixture()$session_results[[1]]$blocks
       range <- range(observed$nrew[observed$side == side])
       line <- lines[lines$model_formula == formula & lines$lambda_choice == penalty & lines$side == side, ]
-      stopifnot(identical(sort(unique(line$nrew)), range), nrow(selected) == 8L)
+      stopifnot(identical(as.numeric(sort(unique(line$nrew))), as.numeric(range)), nrow(selected) == 8L)
     }
   }
   stopifnot(identical(source_hashes, tools::md5sum(file.path(run_dir, source_paths))))
