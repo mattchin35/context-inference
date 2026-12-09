@@ -28,7 +28,7 @@ make_tts_criterion_report_fixture <- function(sessions = paste0("mouse_a_session
     blocks <- data.frame(row_id = paste0(session, "::", seq_len(8)), mouse = mouse,
       session = session, block_ix = c(1, 2, 4, 7, 8, 10, 11, 14),
       tts = c(8, 10, 12, 14, 11, 13, 15, 17),
-      nrew = c(0, 0, 1, 1, 2, 2, 3, 3),
+      nrew = c(0, 1, 1, 1, 2, 2, 3, 3),
       side = rep(c("right", "left"), 4), fold_id = rep(1:4, each = 2))
     predictions <- list()
     for (penalty in penalties) {
@@ -42,7 +42,7 @@ make_tts_criterion_report_fixture <- function(sessions = paste0("mouse_a_session
         interaction_delta <- left_slope - right_slope
         feature_rows[[length(feature_rows) + 1L]] <- data.frame(
           mouse = mouse, session = session, model_formula = formula, lambda_choice = penalty,
-          lambda_value = if (penalty == "lambda.min") 0.01 else 0.1, status = "ok",
+          lambda_value = if (penalty == "lambda.min") 0.01 else 0.1, status = "ok", reason = "",
           coefficient_intercept = intercept, coefficient_prev_n_rewarded = right_slope,
           coefficient_block_side_left = side_offset,
           coefficient_prev_n_rewarded_block_side_left = if (formula == "rewards_x_side") interaction_delta else 0,
@@ -51,6 +51,9 @@ make_tts_criterion_report_fixture <- function(sessions = paste0("mouse_a_session
           right_reward_slope = right_slope, left_reward_slope = left_slope,
           average_reward_slope = (right_slope + left_slope) / 2,
           residual_sd = 0.4 + session_index / 10,
+          right_n_blocks = 4L, left_n_blocks = 4L, right_n_zero = 1L, left_n_zero = 0L,
+          right_min_nrew = 0, right_max_nrew = 3, left_min_nrew = 1, left_max_nrew = 3,
+          right_intercept_extrapolated = FALSE, left_intercept_extrapolated = TRUE,
           n_valid_blocks = nrow(blocks), slope_pass = abs(average_slope) < 0.5,
           slope_pass_with_large_side = abs(average_slope) < 0.5 && max(abs(c(right_slope, left_slope))) >= 0.5,
           large_slope_side = if (abs(average_slope) < 0.5 && max(abs(c(right_slope, left_slope))) >= 0.5) "left" else NA_character_,
@@ -91,7 +94,7 @@ make_tts_criterion_report_fixture <- function(sessions = paste0("mouse_a_session
   }
   support <- data.frame(mouse = mice, session = sessions, n_eligible = 8L,
     right_n_blocks = 4L, left_n_blocks = 4L, right_min_nrew = 0, right_max_nrew = 3,
-    left_min_nrew = 0, left_max_nrew = 3, right_n_zero = 1L, left_n_zero = 1L)
+    left_min_nrew = 1, left_max_nrew = 3, right_n_zero = 1L, left_n_zero = 0L)
   list(features = features, paired_features = do.call(rbind, paired_rows), session_support = support,
        session_results = session_results)
 }
@@ -171,10 +174,12 @@ test_tts_criterion_saved_report <- function() {
   report_script <- file.path(root, "plot_tts_criterion.R")
   stopifnot(file.exists(report_script))
   source(report_script, local = .GlobalEnv)
-  scratch_root <- file.path(dirname(dirname(root)), "data", "tts_criterion_report_test")
-  dir.create(scratch_root, recursive = TRUE, showWarnings = FALSE)
+  scratch_parent <- file.path(dirname(dirname(root)), "data")
+  dir.create(scratch_parent, showWarnings = FALSE)
+  scratch_root <- tempfile("tts_criterion_report_test_", tmpdir = scratch_parent)
+  dir.create(scratch_root)
+  on.exit(unlink(scratch_root, recursive = TRUE), add = TRUE)
   run_dir <- write_tts_criterion_report_fixture(scratch_root, make_tts_criterion_report_fixture())
-  on.exit(unlink(run_dir, recursive = TRUE, force = TRUE), add = TRUE)
   source_paths <- c("features.csv", "paired_features.csv", "session_support.csv", "session_results.csv",
                     "metadata.rds", "complete.rds")
   source_hashes <- tools::md5sum(file.path(run_dir, source_paths))
@@ -221,6 +226,26 @@ test_tts_criterion_saved_report <- function() {
   cli_status <- attr(cli, "status")
   if (is.null(cli_status)) cli_status <- 0L
   stopifnot(cli_status == 0L)
+
+  # A requested raw-session inspection remains available when both fits are skipped.
+  unavailable_root <- file.path(scratch_root, "unavailable")
+  fixture <- make_tts_criterion_report_fixture()
+  focus <- fixture$session_results[[1L]]
+  focus$blocks$tts <- rep(9, nrow(focus$blocks))
+  focus$features$status <- "constant_response"
+  focus$features$reason <- "TTS does not vary."
+  focus$features$slope_pass <- NA
+  focus$predictions <- focus$predictions[FALSE, ]
+  fixture$session_results[[1L]] <- focus
+  selected <- fixture$features$session == "mouse_a_session_1"
+  fixture$features[selected, ] <- focus$features
+  pair_selected <- fixture$paired_features$session == "mouse_a_session_1"
+  fixture$paired_features[pair_selected, c("status_additive", "status_interaction")] <- "constant_response"
+  unavailable_run <- write_tts_criterion_report_fixture(unavailable_root, fixture)
+  unavailable_report <- plot_tts_criterion(unavailable_run, session_id = "mouse_a_session_1")
+  unavailable_data <- utils::read.csv(file.path(unavailable_report, "session_plot_data.csv"))
+  stopifnot(file.exists(file.path(unavailable_report, "session_fits_mouse_a_session_1.png")),
+            setequal(unavailable_data$row_id, focus$blocks$row_id), all(unavailable_data$row_type == "block"))
   invisible(TRUE)
 }
 
