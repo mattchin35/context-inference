@@ -56,7 +56,9 @@ tts_cv_paired_gain_data <- function(contrasts) {
                 "mouse", "session", "mse_improvement", "rmse_improvement", "n_expected",
                 "n_scored", "status")
   if (!all(required %in% names(contrasts))) stop("contrasts.csv has an unexpected schema.", call. = FALSE)
-  selected <- contrasts[contrasts$analysis == "primary" & contrasts$scope %in% c("cohort", "session", "mouse"), , drop = FALSE]
+  keep_scope <- contrasts$scope %in% c("session", "mouse") |
+    (contrasts$scope == "cohort" & contrasts$weighting == "equal_session")
+  selected <- contrasts[contrasts$analysis == "primary" & keep_scope, , drop = FALSE]
   selected$comparison <- paste(selected$reference_model, "to", selected$candidate_model)
   selected$gain_mse <- selected$mse_improvement
   selected$gain_rmse <- selected$rmse_improvement
@@ -191,13 +193,15 @@ plot_tts_cv <- function(run_dir) {
 
   gain_data <- tts_cv_paired_gain_data(contrasts)
   gain_data <- gain_data[gain_data$status == "complete" & is.finite(gain_data$gain_mse), , drop = FALSE]
-  gain_plot <- ggplot2::ggplot(gain_data, ggplot2::aes(x = comparison, y = gain_mse, color = scope)) +
-    ggplot2::geom_hline(yintercept = 0, color = "gray50", linetype = "dashed") +
-    ggplot2::geom_point(position = ggplot2::position_jitter(width = 0.12, height = 0, seed = 0), alpha = 0.65, size = 2) +
-    ggplot2::facet_wrap(~scope, scales = "free_x") + ggplot2::coord_flip() +
-    ggplot2::labs(title = "Paired held-out prediction gains", x = "Reference to candidate", y = "MSE improvement (choices squared)", color = "Scope")
+  gain_data$scope <- factor(gain_data$scope, levels = c("session", "mouse", "cohort"))
+  gain_plot <- ggplot2::ggplot(gain_data, ggplot2::aes(x = gain_mse, y = scope, color = scope)) +
+    ggplot2::geom_vline(xintercept = 0, color = "gray50", linetype = "dashed") +
+    ggplot2::geom_point(position = ggplot2::position_jitter(width = 0, height = 0.12, seed = 0), alpha = 0.65, size = 2) +
+    ggplot2::facet_wrap(~comparison, scales = "free_x") +
+    ggplot2::labs(title = "Paired held-out prediction gains", x = "MSE improvement (choices squared)", y = NULL) +
+    ggplot2::guides(color = "none")
   gain_caption <- paste(cohort_caption, "Each gain is reference minus candidate error, so positive values favor the candidate.",
-    "Points show complete primary cohort, session, and mouse contrasts.")
+    "Cohort points weight sessions equally. Session and mouse points show the paired distributions. X-axis scales vary by comparison.")
   outputs[[length(outputs) + 1L]] <- write_tts_cv_figure(gain_plot, gain_data, "paired_gains_session_mouse", gain_caption,
     output_dir, source_data = contrasts, source_suffix = "contrasts_source")
 
