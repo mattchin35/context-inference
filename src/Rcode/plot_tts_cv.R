@@ -59,7 +59,7 @@ tts_cv_paired_gain_data <- function(contrasts) {
   keep_scope <- contrasts$scope %in% c("session", "mouse") |
     (contrasts$scope == "cohort" & contrasts$weighting == "equal_session")
   selected <- contrasts[contrasts$analysis == "primary" & keep_scope, , drop = FALSE]
-  selected$comparison <- paste(selected$reference_model, "to", selected$candidate_model)
+  selected$comparison <- sprintf("%s MSE \u2212 %s MSE", selected$reference_model, selected$candidate_model)
   selected$gain_mse <- selected$mse_improvement
   selected$gain_rmse <- selected$rmse_improvement
   selected$sample_label <- ifelse(selected$scope == "cohort", "Cohort",
@@ -198,9 +198,10 @@ plot_tts_cv <- function(run_dir) {
     ggplot2::geom_vline(xintercept = 0, color = "gray50", linetype = "dashed") +
     ggplot2::geom_point(position = ggplot2::position_jitter(width = 0, height = 0.12, seed = 0), alpha = 0.65, size = 2) +
     ggplot2::facet_wrap(~comparison, scales = "free_x") +
-    ggplot2::labs(title = "Paired held-out prediction gains", x = "MSE improvement (choices squared)", y = NULL) +
+    ggplot2::labs(title = "Paired held-out prediction gains",
+      x = "Reference MSE \u2212 candidate MSE (choices\u00b2)", y = NULL) +
     ggplot2::guides(color = "none")
-  gain_caption <- paste(cohort_caption, "Each gain is reference minus candidate error, so positive values favor the candidate.",
+  gain_caption <- paste(cohort_caption, "Positive values favor the candidate. Negative values favor the reference.",
     "Cohort points weight sessions equally. Session and mouse points show the paired distributions. X-axis scales vary by comparison.")
   outputs[[length(outputs) + 1L]] <- write_tts_cv_figure(gain_plot, gain_data, "paired_gains_session_mouse", gain_caption,
     output_dir, source_data = contrasts, source_suffix = "contrasts_source")
