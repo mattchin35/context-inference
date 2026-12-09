@@ -98,7 +98,7 @@ plan_tts_cv_run <- function(cohort_dir, output_root, seed, requested_k, workers)
   formulas <- tts_cv_candidate_formulas()
   formula_text <- vapply(formulas, tts_cv_formula_text, character(1))
   source_hashes <- tts_cv_sha256(.tts_cv_runner_directory, tts_cv_source_names())
-  package_names <- c("lme4", "Matrix", "nloptr")
+  package_names <- c("lme4", "Matrix", "nloptr", "reformulas")
   package_versions <- stats::setNames(character(length(package_names)), package_names)
   for (package in package_names) {
     package_versions[package] <- tryCatch(as.character(utils::packageVersion(package)),

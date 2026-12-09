@@ -435,7 +435,7 @@ fit_tts_cv_model <- function(train, test, model_id, formula, fold) {
 # Returns: list(rank, columns, contrasts). rank/columns are integer counts of
 #   estimated and available fixed-design directions, contrasts codes side.
 tts_cv_fixed_design_rank <- function(train, formula, mixed) {
-  fixed_formula <- if (mixed) lme4::nobars(formula) else formula
+  fixed_formula <- if (mixed) reformulas::nobars(formula) else formula
   contrasts <- if ("side" %in% all.vars(fixed_formula[[3L]])) {
     list(side = stats::contr.treatment(c("right", "left")))
   } else NULL
