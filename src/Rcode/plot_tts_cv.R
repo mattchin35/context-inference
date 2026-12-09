@@ -19,15 +19,17 @@ tts_cv_plot_script_directory <- function() {
 
 .tts_cv_plot_directory <- tts_cv_plot_script_directory()
 source(file.path(.tts_cv_plot_directory, "tts_plotting.R"), local = TRUE)
+source(file.path(.tts_cv_plot_directory, "tts_cv.R"), local = TRUE)
 rm(.tts_cv_plot_directory)
 
 # Read a required saved CSV without altering column names or factor values.
 # Args: run_dir character(1), table_name one of the required CSV basenames.
+# col_classes is a named vector of CSV column types or NA for inference.
 # Returns: data.frame with the saved columns and rows as written by the runner.
-read_tts_cv_report_table <- function(run_dir, table_name) {
+read_tts_cv_report_table <- function(run_dir, table_name, col_classes = NA) {
   path <- file.path(run_dir, paste0(table_name, ".csv"))
   if (!file.exists(path)) stop("Missing saved TTS CV table: ", path, call. = FALSE)
-  utils::read.csv(path, check.names = FALSE, stringsAsFactors = FALSE)
+  utils::read.csv(path, check.names = FALSE, stringsAsFactors = FALSE, colClasses = col_classes)
 }
 
 # Allocate a fresh figure directory, preserving prior report generations.
@@ -65,6 +67,25 @@ tts_cv_paired_gain_data <- function(contrasts) {
   selected$sample_label <- ifelse(selected$scope == "cohort", "Cohort",
     ifelse(selected$scope == "session", selected$session, selected$mouse))
   selected
+}
+
+# Convert complete saved session MSEs to RMSE and summarize their distribution.
+# Args: data.frame with one model/session row, MSE (choices squared) and coverage.
+# Returns list(points, quartiles), with one row per complete session/model and
+# one row per represented model respectively. RMSE and quartiles are in choices.
+tts_cv_session_rmse_data <- function(session_scores) {
+  required <- c("model_id", "mouse", "session", "mse", "status", "n_expected", "n_scored")
+  validate_tts_cv_columns(session_scores, required, "session_scores.csv")
+  complete <- session_scores$status %in% "complete" & is.finite(session_scores$mse)
+  points <- session_scores[complete, required, drop = FALSE]
+  model_ids <- names(tts_cv_candidate_formulas())
+  points$model_id <- factor(points$model_id, levels = model_ids)
+  points$rmse <- sqrt(points$mse)
+  grouped <- split(points$rmse, points$model_id, drop = TRUE)
+  estimates <- t(vapply(grouped, stats::quantile, numeric(3), probs = c(0.25, 0.5, 0.75), names = FALSE))
+  quartiles <- data.frame(model_id = factor(names(grouped), levels = model_ids),
+                          q1 = estimates[, 1L], median = estimates[, 2L], q3 = estimates[, 3L])
+  list(points = points, quartiles = quartiles)
 }
 
 # Create long residual data aligned to original block IDs for all candidates.
@@ -114,6 +135,29 @@ tts_cv_latency_gain_data <- function(predictions, contrasts) {
   do.call(rbind, rows)
 }
 
+# Accumulate the primary M3 minus M2 loss gap in order of observed TTS.
+# Args: blocks matched block/comparison data.frame from tts_cv_latency_gain_data()
+#   and manifest with one row per original eligible block (row_id and session).
+# Returns one row per observed TTS (choices) with block count and additive and
+# cumulative MSE contributions (choices squared). A pair without full coverage
+# returns zero rows. All cutoffs retain the original equal-session weights.
+tts_cv_m3_m2_cumulative_data <- function(blocks, manifest) {
+  matched <- blocks[blocks$reference_model == "M3" & blocks$candidate_model == "M2", , drop = FALSE]
+  order <- match(manifest$row_id, matched$row_id)
+  if (!nrow(manifest) || nrow(matched) != nrow(manifest) || anyNA(order)) {
+    return(data.frame(observed_tts = numeric(), n_blocks = integer(), contribution_mse = numeric(),
+                      cumulative_mse = numeric()))
+  }
+  matched <- matched[order, , drop = FALSE]
+  session_sizes <- table(manifest$session)
+  denominator <- length(session_sizes) * as.numeric(session_sizes[manifest$session])
+  cutoffs <- sort(unique(matched$observed_tts))
+  bins <- match(matched$observed_tts, cutoffs)
+  contribution <- as.numeric(rowsum(matched$gain_mse / denominator, bins))
+  data.frame(observed_tts = cutoffs, n_blocks = tabulate(bins, nbins = length(cutoffs)),
+             contribution_mse = contribution, cumulative_mse = cumsum(contribution))
+}
+
 # Save one figure, its exact plotting data, and its scientific caption.
 # Args: plot ggplot; data data.frame; id/caption character(1); output_dir path.
 # Returns one-row data.frame with absolute artifact paths and render status.
@@ -143,8 +187,8 @@ write_tts_cv_figure <- function(plot, data, id, caption, output_dir, source_data
 
 # Render the saved cross-validation result without fitting models or reading raw data.
 # Args: run_dir character(1), an existing completed run directory containing
-#   complete.rds and fold_manifest.csv, predictions.csv, model_scores.csv and
-#   contrasts.csv. TTS/residual/RMSE units are choices, nrew is previous rewarded
+#   complete.rds and fold_manifest.csv, predictions.csv, model_scores.csv,
+#   session_scores.csv and contrasts.csv. TTS/residual/RMSE units are choices, nrew is previous rewarded
 #   trials, and block_ix is the original within-session block index.
 # Returns data.frame with one row per PNG: figure_id, path, source_path,
 #   caption_path, status, message. Each call writes into a new figures subfolder.
@@ -156,12 +200,23 @@ plot_tts_cv <- function(run_dir) {
   run_dir <- normalizePath(run_dir, mustWork = TRUE)
   if (!file.exists(file.path(run_dir, "complete.rds"))) stop("Run is missing complete.rds.", call. = FALSE)
   manifest <- read_tts_cv_report_table(run_dir, "fold_manifest")
-  predictions <- read_tts_cv_report_table(run_dir, "predictions")
+  predictions <- read_tts_cv_report_table(run_dir, "predictions",
+    c(observed_tts = "numeric", predicted_tts = "numeric", residual = "numeric", squared_error = "numeric"))
   model_scores <- read_tts_cv_report_table(run_dir, "model_scores")
+  session_scores <- read_tts_cv_report_table(run_dir, "session_scores")
   contrasts <- read_tts_cv_report_table(run_dir, "contrasts")
   if (!all(c("block_ix", "mouse", "session") %in% names(manifest))) stop("fold_manifest.csv has an unexpected schema.", call. = FALSE)
   if (!all(c("model_id", "rmse_equal_session", "rmse_pooled_blocks", "rmse_equal_mouse", "status", "n_expected", "n_scored") %in% names(model_scores))) {
     stop("model_scores.csv has an unexpected schema.", call. = FALSE)
+  }
+
+  # Extend the report from saved out-of-fold predictions while preserving the run's contrast table.
+  additional <- data.frame(reference = "M2", candidate = c("M4", "M7"))
+  saved_pairs <- paste(contrasts$reference_model, contrasts$candidate_model)
+  additional <- additional[!paste(additional$reference, additional$candidate) %in% saved_pairs, , drop = FALSE]
+  if (nrow(additional)) {
+    supplemental <- score_tts_cv(predictions, manifest, comparisons = additional)$contrasts
+    contrasts <- rbind(contrasts, supplemental)
   }
 
   output_dir <- create_tts_cv_figure_directory(run_dir)
@@ -190,6 +245,20 @@ plot_tts_cv <- function(run_dir) {
       "All candidates scored every held-out block.")
   outputs[[length(outputs) + 1L]] <- write_tts_cv_figure(rmse_plot, rmse_data, "rmse_weightings", rmse_caption,
     output_dir, source_data = model_scores, source_suffix = "model_scores_source")
+
+  session_rmse <- tts_cv_session_rmse_data(session_scores)
+  session_plot <- ggplot2::ggplot(session_rmse$points, ggplot2::aes(x = model_id, y = rmse)) +
+    ggplot2::geom_point(color = "#557682", alpha = 0.33, size = 1.4,
+      position = ggplot2::position_jitter(width = 0.19, height = 0, seed = 0)) +
+    ggplot2::geom_errorbar(data = session_rmse$quartiles, inherit.aes = FALSE,
+      ggplot2::aes(x = model_id, ymin = q1, ymax = q3), width = 0.16, linewidth = 1, color = "#183645") +
+    ggplot2::geom_point(data = session_rmse$quartiles, ggplot2::aes(y = median), size = 3, color = "#183645") +
+    ggplot2::scale_x_discrete(drop = FALSE) +
+    ggplot2::labs(title = "Held-out RMSE by session", x = "Candidate model", y = "Session RMSE (choices)")
+  session_caption <- paste(cohort_caption, "Each dot is one session with complete coverage for that model.",
+    "Dark points mark medians. Bars span the 25th to 75th percentiles across sessions.")
+  outputs[[length(outputs) + 1L]] <- write_tts_cv_figure(session_plot, session_rmse$points,
+    "session_rmse_by_model", session_caption, output_dir)
 
   gain_data <- tts_cv_paired_gain_data(contrasts)
   gain_data <- gain_data[gain_data$status == "complete" & is.finite(gain_data$gain_mse), , drop = FALSE]
@@ -246,6 +315,20 @@ plot_tts_cv <- function(run_dir) {
     "Each point is the reference model's squared error minus the candidate's on the same held-out block.",
     "Positive values favor the candidate. Observed TTS on the x-axis identifies long-latency blocks.")
   outputs[[length(outputs) + 1L]] <- write_tts_cv_figure(latency_plot, latency, "paired_gains_by_observed_tts", latency_caption, output_dir)
+
+  cumulative <- tts_cv_m3_m2_cumulative_data(latency, manifest)
+  cumulative_plot <- ggplot2::ggplot(cumulative, ggplot2::aes(x = observed_tts, y = cumulative_mse)) +
+    ggplot2::geom_hline(yintercept = 0, color = "gray50", linetype = "dashed") +
+    ggplot2::geom_step(color = "#185A76", linewidth = 1.1) +
+    ggplot2::geom_point(data = tail(cumulative, 1L), color = "#185A76", size = 3) +
+    ggplot2::labs(title = "How long TTS contributes to M3 vs M2",
+      x = "Maximum observed TTS included (choices)",
+      y = "Cumulative M3 \u2212 M2 MSE (choices\u00b2)")
+  cumulative_caption <- paste(cohort_caption,
+    "Each step adds the squared-error differences for blocks at that observed TTS, keeping the original equal-session weights.",
+    "Positive values favor M2. The final point is the full-cohort contrast. All predictions come from the original fits.")
+  outputs[[length(outputs) + 1L]] <- write_tts_cv_figure(cumulative_plot, cumulative,
+    "m3_m2_cumulative_gain", cumulative_caption, output_dir)
 
   manifest_out <- do.call(rbind, outputs)
   utils::write.csv(manifest_out, file.path(output_dir, "figure_manifest.csv"), row.names = FALSE)

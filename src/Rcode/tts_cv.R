@@ -116,6 +116,8 @@ fit_tts_cv_full <- function(blocks, model_id, formula) {
 #     failure. TTS and residuals are in choices, squared errors in choices^2.
 #   manifest: data.frame(n_blocks, 5) with unique character row_id, mouse and
 #     session, numeric original session-local block_ix and positive integer fold.
+#   comparisons: NULL for the original six pairs, or a data.frame with unique
+#     reference/candidate model ID pairs to score instead. IDs have no units.
 #
 # Returns:
 #   list(session_scores, mouse_scores, model_scores, contrasts). Session and
@@ -124,8 +126,18 @@ fit_tts_cv_full <- function(blocks, model_id, formula) {
 #   n_scored, status and affected fold IDs for each scope. Primary scores require
 #   complete coverage. Secondary contrasts are available-case comparisons on
 #   common block IDs, using only represented sessions/mice for their means.
-score_tts_cv <- function(predictions, manifest) {
+score_tts_cv <- function(predictions, manifest, comparisons = NULL) {
   model_ids <- names(tts_cv_candidate_formulas())
+  if (is.null(comparisons)) {
+    comparisons <- data.frame(reference = c("M5", "M2", "M3", "M2", "M6", "M7"),
+                              candidate = c("M1", "M1", "M2", "M6", "M7", "M4"))
+  }
+  validate_tts_cv_columns(comparisons, c("reference", "candidate"), "comparisons")
+  if (!nrow(comparisons) || !all(c(comparisons$reference, comparisons$candidate) %in% model_ids) ||
+      any(comparisons$reference == comparisons$candidate) ||
+      anyDuplicated(comparisons[c("reference", "candidate")])) {
+    stop("Provide unique pairs of distinct candidate model IDs.", call. = FALSE)
+  }
   errors <- align_tts_cv_squared_errors(predictions, manifest, model_ids)
   groups <- make_tts_cv_score_groups(manifest)
   summaries <- stats::setNames(vector("list", length(model_ids)), model_ids)
@@ -151,8 +163,6 @@ score_tts_cv <- function(predictions, manifest) {
     )
   }
 
-  comparisons <- data.frame(reference = c("M5", "M2", "M3", "M2", "M6", "M7"),
-                            candidate = c("M1", "M1", "M2", "M6", "M7", "M4"))
   contrasts <- vector("list", nrow(comparisons))
   for (index in seq_len(nrow(comparisons))) {
     reference <- comparisons$reference[index]
