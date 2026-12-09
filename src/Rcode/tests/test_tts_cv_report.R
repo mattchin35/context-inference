@@ -71,7 +71,8 @@ check_tts_cv_report_manifest <- function(manifest, run_dir) {
   stopifnot(all(file.exists(manifest$path)), all(file.exists(manifest$source_path)),
             all(file.exists(manifest$caption_path)), all(manifest$status == "written"))
   stopifnot(all(grepl(file.path(run_dir, "figures"), manifest$path, fixed = TRUE)))
-  captions <- paste(readLines(manifest$caption_path, warn = FALSE), collapse = "\n")
+  caption_lines <- lapply(manifest$caption_path, readLines, warn = FALSE)
+  captions <- paste(unlist(caption_lines, use.names = FALSE), collapse = "\n")
   topics <- c("pooled", "equal-session", "equal-mouse", "session", "mouse",
               "residual", "block", "reward", "side", "long-latency")
   stopifnot(all(vapply(topics, function(topic) grepl(topic, captions, ignore.case = TRUE), logical(1))))
