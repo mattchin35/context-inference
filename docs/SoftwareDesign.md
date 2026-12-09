@@ -36,17 +36,23 @@ Performance should still be considered (e.g., vectorization, parallelization, ef
 
 # Using the tools
 
+Apply the design principles across languages. For language-specific choices, follow the conventions of the language and libraries already used in the project.
 
-## Type hints
+
+## Types and function documentation
 
 
-Types act as documentation for the user and enable the use of static type checkers. They should be used for function inputs and outputs, as well as class attributes. Avoid unnecessary type annotations for local variables when the type is clear from context (e.g., assignment or naming). Use type hints for local variables when the type is ambiguous, complex, or benefits readability.
+In Python, type hints document interfaces and enable static type checking. They should be used for function inputs and outputs, as well as class attributes. Avoid unnecessary type annotations for local variables when the type is clear from context (e.g., assignment or naming). Use type hints for local variables when the type is ambiguous, complex, or benefits readability.
+
+In R, document what a reusable function accepts and returns. Include the expected type, dimensions, or required columns when they affect how the function is used. If the project uses roxygen2, put this information in `@param` and `@returns`.
 
 
 ## Data structures
 
 
-Prefer standard data structures from the Python standard library (lists, dictionaries, tuples, sets) and widely used scientific libraries (NumPy arrays, pandas Series and DataFrames). When a more specialized data type is clearly appropriate (e.g., Enums for representing discrete choices such as 0=right, 1=left), use it to improve clarity and correctness.
+In Python, prefer built-in data structures (lists, dictionaries, tuples, sets) and widely used scientific libraries (NumPy arrays, pandas Series and DataFrames). When a more specialized data type is clearly appropriate (e.g., Enums for representing discrete choices such as 0=right, 1=left), use it to improve clarity and correctness.
+
+In R, use vectors for sequences of values, matrices for rectangular numeric data, data frames for tabular observations, and named lists for related values of different kinds. Use factors for categorical data and specify the levels explicitly when their order or the reference category matters.
 
 When domain-specific data structures are well-suited to the task (e.g., pynapple tensors for neuroscience), they may be used, provided they integrate cleanly with the rest of the codebase.
 
@@ -65,15 +71,17 @@ For data-focused classes in Python, prefer dataclasses when feasible (i.e., when
 
 Prefer deterministic functions (producing the same outputs given the same inputs) and avoid side effects (i.e., modifying variables outside their scope). Avoid the use of global variables unless explicitly requested by the developer; when possible, suggest cleaner alternatives.
 
-When a function uses randomness, require a random seed as an input to ensure reproducibility.
+In Python and MATLAB, require a seed argument for functions that use randomness.
+
+In R, set the seed at the level of the operation that needs to be reproducible. For a bootstrap analysis, call `set.seed(seed)` once before the loop and let the random-number stream advance across replicates. Give a helper its own seed argument when callers need to reproduce it independently.
 
 
 ### Developer functional programming preferences
 
 * Avoid using lambda functions.
-* Avoid currying (use explicit functions or `functools.partial` instead).
-* Avoid nested functions when they are used only for convenience; define helper functions at the module level when possible.
-* Closure functions (functions that return parametrized functions) may be used sparingly, but in Python prefer `functools.partial` where appropriate.
+* Avoid currying. Prefer explicit functions or, in Python, `functools.partial`.
+* Avoid nested functions when they are used only for convenience; define helpers at the top level of the module or R script when possible.
+* Function factories (functions that return configured functions) may be used sparingly, but in Python prefer `functools.partial` where appropriate.
 * Suggest functional programming patterns (e.g., higher-order functions, `functools`, partial functions) when they clearly improve modularity or readability, but confirm with the developer before implementing them.
 
 
@@ -114,7 +122,7 @@ Encapsulate behaviors in small, focused functions or classes that share a common
 
 When working with classes in Python 3.8+, define a Protocol for the required interface and type the dependency against it. This creates a clear boundary between the consuming class and the underlying implementation.
 
-In function-heavy scientific code, dependency injection often means passing only the specific data a function needs: a `pd.Series`, NumPy array, scalar parameter, or small configuration object. Avoid passing a whole session object or large dataframe into a helper when the helper only uses a few fields or columns. Passing a whole dataframe is appropriate when the function's responsibility is explicitly to transform or validate that dataframe as a unit.
+In function-heavy scientific code, dependency injection often means passing only the specific data a function needs: a `pd.Series`, NumPy array, scalar parameter, or small configuration object. Avoid passing a whole session object or large dataframe into a helper when the helper only uses a few fields or columns. Pass the whole data frame when the operation depends on aligned rows or on the table as a unit (see [Low coupling](#low-coupling)).
 
 
 ## Depend on abstractions
@@ -123,6 +131,8 @@ In function-heavy scientific code, dependency injection often means passing only
 Across modules, use Python Protocols to abstract away implementation details and reduce coupling between components. When done well, this should reduce the number of concrete imports required in most scripts. For cases where multiple implementations share the same behavior, define a Protocol that captures only the required interface. Downstream code should depend on this interface rather than specific classes. Type aliases may be used to simplify complex function signatures, but they do not replace behavioral abstraction.
 
 In MATLAB, use abstract base classes (ABCs) to define shared interfaces between components. Other scripts should depend on the ABC rather than specific implementations.
+
+In R, use ordinary functions and the public interfaces of existing package objects. For example, call `predict(fit, newdata = observations)` when the fitted model provides a prediction method. Introduce a custom class or wrapper only when it serves a concrete need.
 
 It is expected that the main entry point (e.g., a main script or pipeline driver) will depend on concrete implementations. Its role is to assemble components into a working system, and it is not required to use these abstractions.
 
@@ -161,7 +171,9 @@ Simple run-control flags are acceptable at the main script or pipeline boundary,
 - **External coupling**: reliance on external APIs or services. Failures or access issues can propagate; abstractions can help reduce direct dependency.
 - **Stamp (data structure) coupling**: functions share complex data structures but only use part of them. This can be improved by passing only required data or by defining narrower interfaces (e.g., Protocols).
 
-In dataframe-based analysis code, stamp coupling often appears as a helper that accepts a full `DataFrame` but only reads one or two columns. Prefer passing those columns directly when that makes the dependency clearer. Keep the full `DataFrame` only when row alignment, validation, or the dataframe-level contract is central to the function.
+In dataframe-based analysis code, stamp coupling often appears as a helper that accepts a full `DataFrame` but only reads one or two columns. Prefer passing those columns directly when that makes the dependency clearer. Keep the full data frame when row alignment, validation, or the table as a whole is central to the function.
+
+For formula-based models in R, pass the analysis data frame explicitly through `data =`. Supply the outcome, predictors, and grouping variables as columns of that frame so they stay aligned when rows are filtered or resampled. For example, `lme4::lmer(outcome ~ predictor + (1 | group), data = observations)` makes both the model and its data source explicit.
 
 
 ### Good coupling
@@ -212,12 +224,13 @@ These principles can conflict with the use of abstractions. The appropriate leve
 
 ## Packages and imports
 
-- Within a package, relative imports may be used to reference other modules in the same package. Prefer absolute imports when importing from other packages.
+- Within a Python package, relative imports may be used to reference other modules in the same package. Prefer absolute imports when importing from other packages.
 - Aim to keep packages independent and loosely coupled. Avoid cross-package imports when the dependency is unnecessary or indicates that package responsibilities are poorly separated.
 - Keep module names short, descriptive, and lowercase.
 - Avoid vague package or module names such as `utils`, `helpers`, or `managers`. Names should communicate the specific responsibility of the code they contain.
 - Minimize unnecessary levels of nested subpackages. Deep package hierarchies make navigation more difficult and can encourage coupling between implementation details at different levels.
-- Avoid wildcard imports (`from module import *`). Imports should make it clear which objects are being used and where they come from.
+- In Python, avoid wildcard imports (`from module import *`). Imports should make it clear which objects are being used and where they come from.
+- In R, use `package::function_name()` when a function’s source would otherwise be unclear. If an analysis script uses `library()`, group those calls near the top of the script.
 
 
 ## Avoid overengineering
