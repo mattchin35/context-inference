@@ -156,6 +156,7 @@ test_tts_cv_direct_predictions <- function(split, formulas, direct_fits) {
     expected_rank <- if (model_id %in% c("M1", "M5")) 4L else 3L
     stopifnot(isTRUE(diagnostics$converged),
               diagnostics$fixed_rank == expected_rank,
+              !grepl("^the .*nobars.* moved to the reformulas package", diagnostics$message),
               all(predictions$status %in% c("ok", "warning", "singular")),
               diagnostics$n_parameters == attr(stats::logLik(direct_fit), "df"),
               isTRUE(all.equal(diagnostics$residual_scale, stats::sigma(direct_fit), tolerance = 1e-8)),
