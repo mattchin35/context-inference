@@ -11,7 +11,7 @@ get_tts_cv_report_test_root <- function() {
 
 # Create a compact saved-results fixture without fitting any experimental data.
 # Input: run_dir character(1) existing scratch directory. Output: paths to the
-# four numeric CSVs plus completion marker; TTS and RMSE are choices, nrew is
+# five numeric CSVs plus completion marker; TTS and RMSE are choices, nrew is
 # previous rewarded trials, and the incomplete RMSE is deliberately NA.
 write_tts_cv_report_fixture <- function(run_dir) {
   manifest <- data.frame(
@@ -56,8 +56,12 @@ write_tts_cv_report_fixture <- function(run_dir) {
   cohort_contrasts <- contrasts[contrasts$scope == "cohort", ]
   contrasts <- rbind(contrasts, transform(cohort_contrasts, weighting = "pooled_blocks"),
     transform(cohort_contrasts, weighting = "equal_mouse"))
-  tables <- list(fold_manifest = manifest, predictions = predictions,
-                 model_scores = model_scores, contrasts = contrasts)
+  session_scores <- model_scores[, c("model_id", "n_expected", "n_scored", "status", "affected_folds")]
+  session_scores$mouse <- "A"
+  session_scores$session <- "s1"
+  session_scores$mse <- rmse^2
+  tables <- list(fold_manifest = manifest, predictions = predictions, model_scores = model_scores,
+                 session_scores = session_scores, contrasts = contrasts)
   for (name in names(tables)) {
     utils::write.csv(tables[[name]], file.path(run_dir, paste0(name, ".csv")), row.names = FALSE)
   }
@@ -97,7 +101,7 @@ test_tts_cv_saved_report <- function() {
   dir.create(run_dir)
   on.exit(unlink(run_dir, recursive = TRUE, force = TRUE), add = TRUE)
   write_tts_cv_report_fixture(run_dir)
-  source_paths <- c("fold_manifest.csv", "predictions.csv", "model_scores.csv", "contrasts.csv")
+  source_paths <- c("fold_manifest.csv", "predictions.csv", "model_scores.csv", "session_scores.csv", "contrasts.csv")
   source_before <- tools::md5sum(file.path(run_dir, source_paths))
 
   first <- plot_tts_cv(run_dir)
@@ -116,11 +120,27 @@ test_tts_cv_saved_report <- function() {
   stopifnot(identical(names(contrast_export), c("reference_model", "candidate_model", "analysis", "scope",
     "weighting", "mouse", "session", "reference_mse", "candidate_mse", "mse_improvement",
     "rmse_improvement", "n_expected", "n_scored", "status", "affected_folds")))
-  stopifnot(isTRUE(all.equal(contrast_export$mse_improvement, contrast_csv$mse_improvement)))
+  original <- head(contrast_export, nrow(contrast_csv))
+  stopifnot(isTRUE(all.equal(original$mse_improvement, contrast_csv$mse_improvement)))
   stopifnot(all(c("cohort", "session", "mouse") %in% contrast_export$scope))
   stopifnot(contrast_export$mse_improvement[contrast_export$reference_model == "M2" &
     contrast_export$candidate_model == "M6"][1] < 0)
   stopifnot(is.na(score_csv$rmse_equal_session[score_csv$model_id == "M4"]))
+
+  extra <- subset(contrast_export, reference_model == "M2" & scope == "cohort" & weighting == "equal_session")
+  m7 <- subset(extra, candidate_model == "M7" & analysis == "primary")
+  m4_primary <- subset(extra, candidate_model == "M4" & analysis == "primary")
+  m4_matched <- subset(extra, candidate_model == "M4" & analysis == "secondary")
+  stopifnot(nrow(m7) == 1L, m7$n_scored == 4L, m7$mse_improvement == -45, m7$rmse_improvement == -5,
+            nrow(m4_primary) == 1L, m4_primary$status == "incomplete", is.na(m4_primary$mse_improvement),
+            nrow(m4_matched) == 1L, m4_matched$n_expected == 4L, m4_matched$n_scored == 3L,
+            m4_matched$mse_improvement == -12)
+
+  strip <- utils::read.csv(first$source_path[first$figure_id == "session_rmse_by_model"])
+  stopifnot(identical(strip$model_id, c("M1", "M2", "M3", "M5", "M6", "M7")),
+            all(strip$session == "s1"), identical(as.numeric(strip$rmse), c(1, 2, 3, 5, 6, 7)))
+  curve <- utils::read.csv(first$source_path[first$figure_id == "m3_m2_cumulative_gain"])
+  stopifnot(identical(as.numeric(curve$cumulative_mse), c(1.25, 2.5, 3.75, 5)))
 
   second <- plot_tts_cv(run_dir)
   check_tts_cv_report_manifest(second, run_dir)
@@ -144,7 +164,7 @@ test_tts_cv_report_without_scores <- function() {
   stopifnot(dir.create(run_dir))
   on.exit(unlink(run_dir, recursive = TRUE))
   write_tts_cv_report_fixture(run_dir)
-  for (name in c("predictions", "model_scores", "contrasts")) {
+  for (name in c("predictions", "model_scores", "session_scores", "contrasts")) {
     path <- file.path(run_dir, paste0(name, ".csv"))
     table <- utils::read.csv(path)
     if (name == "predictions") {
@@ -153,7 +173,7 @@ test_tts_cv_report_without_scores <- function() {
     } else {
       value_columns <- if (name == "model_scores") {
         c("rmse_equal_session", "rmse_pooled_blocks", "rmse_equal_mouse")
-      } else c("reference_mse", "candidate_mse", "mse_improvement", "rmse_improvement")
+      } else if (name == "session_scores") "mse" else c("reference_mse", "candidate_mse", "mse_improvement", "rmse_improvement")
       table$n_scored <- 0L
       table$status <- "incomplete"
     }
@@ -165,5 +185,30 @@ test_tts_cv_report_without_scores <- function() {
   invisible(TRUE)
 }
 
+# Quartiles use per-session RMSE in choices, with unavailable rows excluded.
+# Input: none. Output: invisible NULL or an acceptance failure.
+test_tts_cv_session_rmse_summary <- function() {
+  scores <- data.frame(model_id = "M2", mouse = "A", session = paste0("s", 1:5),
+    mse = c(1, 4, 9, 25, NA_real_), n_expected = 3L, n_scored = c(3L, 3L, 3L, 3L, 1L),
+    status = c(rep("complete", 4), "incomplete"))
+  result <- tts_cv_session_rmse_data(scores)
+  stopifnot(identical(result$points$rmse, c(1, 2, 3, 5)),
+            result$quartiles$q1 == 1.75, result$quartiles$median == 2.5, result$quartiles$q3 == 3.5)
+}
+
+# Tail contributions keep the original session weights as each TTS is included.
+# Input: none. Output: invisible NULL or an acceptance failure.
+test_tts_cv_cumulative_gain_weighting <- function() {
+  manifest <- data.frame(row_id = c("a1", "a2", "b1"), session = c("a", "a", "b"))
+  blocks <- data.frame(row_id = manifest$row_id, reference_model = "M3", candidate_model = "M2",
+                       observed_tts = c(0, 100, 3), gain_mse = c(4, -12, 6))
+  result <- tts_cv_m3_m2_cumulative_data(blocks, manifest)
+  stopifnot(identical(result$observed_tts, c(0, 3, 100)),
+            identical(result$cumulative_mse, c(1, 4, 1)),
+            nrow(tts_cv_m3_m2_cumulative_data(blocks[-1L, ], manifest)) == 0L)
+}
+
 test_tts_cv_saved_report()
 test_tts_cv_report_without_scores()
+test_tts_cv_session_rmse_summary()
+test_tts_cv_cumulative_gain_weighting()
