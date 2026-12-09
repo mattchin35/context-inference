@@ -1,4 +1,4 @@
-# In-memory fold assignment and regression for prediction within known TTS sessions.
+# Fold assignment, regression and scoring for prediction within known TTS sessions.
 
 for (.tts_cv_source_frame in rev(sys.frames())) {
   if (!is.null(.tts_cv_source_frame$ofile)) {
@@ -106,6 +106,222 @@ fit_tts_cv_fold <- function(train, test, model_id, formula, fold) {
 fit_tts_cv_full <- function(blocks, model_id, formula) {
   if (!is.data.frame(blocks)) stop("blocks must be a data.frame.", call. = FALSE)
   fit_tts_cv_model(blocks, blocks[FALSE, , drop = FALSE], model_id, formula, fold = NA_integer_)
+}
+
+# Score all seven candidates on the shared manifest and compare six paired models.
+#
+# Args:
+#   predictions: data.frame(n_blocks * 7, p) from fit_tts_cv_fold(), including
+#     exactly one row per expected block/model, with missing numeric values on
+#     failure. TTS and residuals are in choices, squared errors in choices^2.
+#   manifest: data.frame(n_blocks, 5) with unique character row_id, mouse and
+#     session, numeric original session-local block_ix and positive integer fold.
+#
+# Returns:
+#   list(session_scores, mouse_scores, model_scores, contrasts). Session and
+#   mouse MSEs and contrast MSE improvements are in choices^2. Cohort RMSEs and
+#   contrast RMSE improvements are in choices. Coverage includes n_expected,
+#   n_scored, status and affected fold IDs for each scope. Primary scores require
+#   complete coverage. Secondary contrasts are available-case comparisons on
+#   common block IDs, using only represented sessions/mice for their means.
+score_tts_cv <- function(predictions, manifest) {
+  model_ids <- names(tts_cv_candidate_formulas())
+  errors <- align_tts_cv_squared_errors(predictions, manifest, model_ids)
+  groups <- make_tts_cv_score_groups(manifest)
+  summaries <- stats::setNames(vector("list", length(model_ids)), model_ids)
+  session_scores <- mouse_scores <- model_scores <- summaries
+  for (model_id in model_ids) {
+    summary <- summarize_tts_cv_errors(errors[, model_id], manifest$fold, groups)
+    summaries[[model_id]] <- summary
+    complete <- tts_cv_complete_coverage(summary$n_expected, summary$n_scored)
+    summary$mse[!complete] <- NA_real_
+    summary$status <- ifelse(complete, "complete", "incomplete")
+    summary$model_id <- model_id
+    columns <- c("model_id", "mouse", "session", "mse", "n_expected", "n_scored", "status", "affected_folds")
+    session_scores[[model_id]] <- summary[summary$scope == "session", columns, drop = FALSE]
+    mouse_scores[[model_id]] <- summary[summary$scope == "mouse", setdiff(columns, "session"), drop = FALSE]
+    cohort <- summary[summary$scope == "cohort", , drop = FALSE]
+    model_scores[[model_id]] <- data.frame(
+      model_id = model_id,
+      rmse_equal_session = sqrt(cohort$mse[cohort$weighting == "equal_session"]),
+      rmse_pooled_blocks = sqrt(cohort$mse[cohort$weighting == "pooled_blocks"]),
+      rmse_equal_mouse = sqrt(cohort$mse[cohort$weighting == "equal_mouse"]),
+      n_expected = cohort$n_expected[1L], n_scored = cohort$n_scored[1L],
+      status = cohort$status[1L], affected_folds = cohort$affected_folds[1L]
+    )
+  }
+
+  comparisons <- data.frame(reference = c("M5", "M2", "M3", "M2", "M6", "M7"),
+                            candidate = c("M1", "M1", "M2", "M6", "M7", "M4"))
+  contrasts <- vector("list", nrow(comparisons))
+  for (index in seq_len(nrow(comparisons))) {
+    reference <- comparisons$reference[index]
+    candidate <- comparisons$candidate[index]
+    reference_error <- errors[, reference]
+    candidate_error <- errors[, candidate]
+    matched <- !is.na(reference_error) & !is.na(candidate_error)
+    if (all(matched)) {
+      contrasts[[index]] <- summarize_tts_cv_contrast(summaries[[reference]], summaries[[candidate]],
+                                                       reference, candidate, "primary")
+      next
+    }
+
+    # Apply the same row mask to both errors before forming any weighted mean.
+    reference_error[!matched] <- NA_real_
+    candidate_error[!matched] <- NA_real_
+    reference_summary <- summarize_tts_cv_errors(reference_error, manifest$fold, groups)
+    candidate_summary <- summarize_tts_cv_errors(candidate_error, manifest$fold, groups)
+    contrasts[[index]] <- rbind(
+      summarize_tts_cv_contrast(reference_summary, candidate_summary, reference, candidate, "primary"),
+      summarize_tts_cv_contrast(reference_summary, candidate_summary, reference, candidate, "secondary")
+    )
+  }
+
+  list(session_scores = do.call(rbind, unname(session_scores)),
+       mouse_scores = do.call(rbind, unname(mouse_scores)),
+       model_scores = do.call(rbind, unname(model_scores)),
+       contrasts = do.call(rbind, contrasts))
+}
+
+# Validate the full block/model grid and align valid scores by explicit keys.
+# Args: predictions/manifest as in score_tts_cv(), model_ids character(n_models).
+# Returns: numeric matrix(n_blocks, n_models) in manifest-row/model column order,
+# with squared errors in choices^2 and NA for any unavailable score.
+align_tts_cv_squared_errors <- function(predictions, manifest, model_ids) {
+  key_columns <- c("row_id", "mouse", "session", "block_ix", "fold")
+  numeric_columns <- c("observed_tts", "predicted_tts", "residual", "squared_error")
+  validate_tts_cv_columns(manifest, key_columns, "fold manifest")
+  validate_tts_cv_columns(predictions, c(key_columns, "model_id", "status", numeric_columns), "predictions")
+  owners <- unique(manifest[, c("mouse", "session"), drop = FALSE])
+  validate_tts_cv_roster(owners)
+  validate_tts_cv_block_keys(manifest, owners, "fold manifest")
+  if (!is.numeric(manifest$fold) || any(!is.finite(manifest$fold) | manifest$fold < 1 |
+                                         manifest$fold != floor(manifest$fold))) {
+    stop("The manifest must contain positive integer fold values.", call. = FALSE)
+  }
+
+  validate_tts_cv_ids(predictions$row_id, "prediction row_id")
+  validate_tts_cv_ids(predictions$model_id, "prediction model_id")
+  block_position <- match(predictions$row_id, manifest$row_id)
+  model_position <- match(predictions$model_id, model_ids)
+  if (anyNA(block_position) || anyNA(model_position)) {
+    stop("Predictions contain an unknown block or model key.", call. = FALSE)
+  }
+  if (anyDuplicated(predictions[, c("row_id", "model_id"), drop = FALSE])) {
+    stop("Predictions contain a duplicate block/model key.", call. = FALSE)
+  }
+  if (nrow(predictions) != nrow(manifest) * length(model_ids)) {
+    stop("Predictions are missing expected block/model keys.", call. = FALSE)
+  }
+
+  expected <- manifest[block_position, key_columns, drop = FALSE]
+  if (!identical(predictions$mouse, expected$mouse) || !identical(predictions$session, expected$session) ||
+      !is.numeric(predictions$block_ix) || !is.numeric(predictions$fold) ||
+      anyNA(predictions$block_ix) || anyNA(predictions$fold) ||
+      any(predictions$block_ix != expected$block_ix) || any(predictions$fold != expected$fold)) {
+    stop("Prediction block identities and fold values must agree with the manifest.", call. = FALSE)
+  }
+  if (!all(vapply(predictions[numeric_columns], is.numeric, logical(1)))) {
+    stop("Prediction outcomes, residuals and squared errors must be numeric.", call. = FALSE)
+  }
+  scored <- predictions$status %in% c("ok", "warning", "singular") &
+    is.finite(predictions$observed_tts) & is.finite(predictions$predicted_tts) &
+    is.finite(predictions$residual) & is.finite(predictions$squared_error) & predictions$squared_error >= 0
+  errors <- matrix(NA_real_, nrow(manifest), length(model_ids), dimnames = list(NULL, model_ids))
+  errors[cbind(block_position[scored], model_position[scored])] <- predictions$squared_error[scored]
+  errors
+}
+
+# Define the memberships used by both model scores and matched contrasts.
+# Args: manifest data.frame(n_blocks, 5) of original block keys and held-out
+#   folds. Returns: session table, mouse IDs and lists of row indices for
+#   blocks by session/mouse and sessions by mouse. Indices have no units.
+make_tts_cv_score_groups <- function(manifest) {
+  sessions <- unique(manifest[, c("mouse", "session"), drop = FALSE])
+  sessions <- sessions[order(sessions$mouse, sessions$session, method = "radix"), , drop = FALSE]
+  mice <- unique(sessions$mouse)
+  block_rows <- seq_len(nrow(manifest))
+  list(sessions = sessions, mice = mice,
+       blocks_by_session = split(block_rows, factor(manifest$session, levels = sessions$session)),
+       blocks_by_mouse = split(block_rows, factor(manifest$mouse, levels = mice)),
+       sessions_by_mouse = split(seq_len(nrow(sessions)), factor(sessions$mouse, levels = mice)))
+}
+
+# Summarize the available squared errors with the same weighting for every fit.
+# Args: errors numeric(n_blocks) in choices^2 (NA when unscored), folds numeric
+#   vector of test fold IDs aligned to errors, groups from make_tts_cv_score_groups().
+# Returns: data.frame(n_sessions + n_mice + 3, p), with MSE in choices^2 for each
+#   scope and coverage against the original manifest. Empty groups have NA MSE.
+summarize_tts_cv_errors <- function(errors, folds, groups) {
+  n_sessions <- nrow(groups$sessions)
+  sessions <- data.frame(scope = rep("session", n_sessions), weighting = rep("pooled_blocks", n_sessions),
+                         groups$sessions, row.names = NULL)
+  sessions <- cbind(sessions, summarize_tts_cv_coverage(errors, folds, groups$blocks_by_session))
+  sessions$mse <- vapply(groups$blocks_by_session, mean_tts_cv_available, numeric(1), values = errors)
+
+  mice <- data.frame(scope = rep("mouse", length(groups$mice)), weighting = rep("equal_session", length(groups$mice)),
+                     mouse = groups$mice, session = rep(NA_character_, length(groups$mice)))
+  mice <- cbind(mice, summarize_tts_cv_coverage(errors, folds, groups$blocks_by_mouse))
+  mice$mse <- vapply(groups$sessions_by_mouse, mean_tts_cv_available, numeric(1), values = sessions$mse)
+
+  cohort <- data.frame(scope = "cohort", weighting = c("equal_session", "pooled_blocks", "equal_mouse"),
+                       mouse = NA_character_, session = NA_character_)
+  cohort_coverage <- summarize_tts_cv_coverage(errors, folds, list(seq_along(errors)))
+  cohort <- cbind(cohort, cohort_coverage[rep(1L, 3L), , drop = FALSE])
+  cohort$mse <- c(mean_tts_cv_available(seq_along(sessions$mse), sessions$mse),
+                  mean_tts_cv_available(seq_along(errors), errors),
+                  mean_tts_cv_available(seq_along(mice$mse), mice$mse))
+  rbind(sessions, mice, cohort)
+}
+
+# Count expected/scored blocks and list affected test folds for each scope.
+# Args: errors numeric(n_blocks) in choices^2, folds numeric(n_blocks), and
+#   groups list of integer indices into errors/folds. Returns data.frame with
+#   one row per group, block counts and comma-separated affected fold IDs.
+summarize_tts_cv_coverage <- function(errors, folds, groups) {
+  coverage <- data.frame(n_expected = lengths(groups), n_scored = integer(length(groups)),
+                         affected_folds = rep("", length(groups)), row.names = NULL)
+  for (index in seq_along(groups)) {
+    rows <- groups[[index]]
+    unscored <- is.na(errors[rows])
+    coverage$n_scored[index] <- sum(!unscored)
+    coverage$affected_folds[index] <- paste(sort(unique(folds[rows[unscored]])), collapse = ",")
+  }
+  coverage
+}
+
+# Return a mean over available entries in choices^2, or numeric NA if empty.
+# Args: rows integer indices and values numeric vector in choices^2 (NA if missing).
+mean_tts_cv_available <- function(rows, values) {
+  selected <- values[rows]
+  if (any(!is.na(selected))) mean(selected, na.rm = TRUE) else NA_real_
+}
+
+# Identify scopes with a score on every required block and nonzero support.
+# Args: aligned integer vectors of expected and scored block counts. Returns
+# an aligned logical vector; counts and flags have no physical units.
+tts_cv_complete_coverage <- function(n_expected, n_scored) {
+  n_expected > 0L & n_scored == n_expected
+}
+
+# Compute reference-minus-candidate improvements on aligned, matched summaries.
+# Args: reference/candidate summaries from summarize_tts_cv_errors() built on
+#   identical block IDs; model IDs and analysis are character scalars. Returns
+#   scope-keyed contrast rows with MSE in choices^2 and RMSE in choices.
+summarize_tts_cv_contrast <- function(reference, candidate, reference_model, candidate_model, analysis) {
+  complete <- tts_cv_complete_coverage(reference$n_expected, reference$n_scored)
+  available <- if (analysis == "primary") complete else reference$n_scored > 0L
+  reference_mse <- reference$mse
+  candidate_mse <- candidate$mse
+  reference_mse[!available] <- candidate_mse[!available] <- NA_real_
+  data.frame(reference_model = reference_model, candidate_model = candidate_model, analysis = analysis,
+             reference[, c("scope", "weighting", "mouse", "session"), drop = FALSE],
+             reference_mse = reference_mse, candidate_mse = candidate_mse,
+             mse_improvement = reference_mse - candidate_mse,
+             rmse_improvement = sqrt(reference_mse) - sqrt(candidate_mse),
+             n_expected = reference$n_expected, n_scored = reference$n_scored,
+             status = ifelse(complete, "complete", "incomplete"), affected_folds = reference$affected_folds,
+             row.names = NULL)
 }
 
 # Fit and diagnose a candidate on eligible training data and optionally predict.
