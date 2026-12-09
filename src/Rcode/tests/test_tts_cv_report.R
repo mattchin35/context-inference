@@ -53,6 +53,9 @@ write_tts_cv_report_fixture <- function(run_dir) {
       n_expected = 4L, n_scored = c(4L, 4L, 4L, 4L, 4L, 3L),
       status = c(rep("complete", 5), "incomplete"), affected_folds = c(rep("", 5), "2"))
   }))
+  cohort_contrasts <- contrasts[contrasts$scope == "cohort", ]
+  contrasts <- rbind(contrasts, transform(cohort_contrasts, weighting = "pooled_blocks"),
+    transform(cohort_contrasts, weighting = "equal_mouse"))
   tables <- list(fold_manifest = manifest, predictions = predictions,
                  model_scores = model_scores, contrasts = contrasts)
   for (name in names(tables)) {
@@ -105,6 +108,8 @@ test_tts_cv_saved_report <- function() {
   exported <- utils::read.csv(first$source_path[grepl("model_scores", first$source_path)][1], check.names = FALSE)
   stopifnot(isTRUE(all.equal(exported$rmse_equal_session, score_csv$rmse_equal_session)))
   contrast_csv <- utils::read.csv(file.path(run_dir, "contrasts.csv"), check.names = FALSE)
+  paired <- tts_cv_paired_gain_data(contrast_csv)
+  stopifnot(identical(unique(paired$weighting[paired$scope == "cohort"]), "equal_session"))
   contrast_export <- utils::read.csv(first$source_path[grepl("contrasts", first$source_path)][1], check.names = FALSE)
   stopifnot(identical(names(contrast_export), c("reference_model", "candidate_model", "analysis", "scope",
     "weighting", "mouse", "session", "reference_mse", "candidate_mse", "mse_improvement",
