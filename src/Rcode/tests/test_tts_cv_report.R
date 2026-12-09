@@ -110,6 +110,8 @@ test_tts_cv_saved_report <- function() {
   contrast_csv <- utils::read.csv(file.path(run_dir, "contrasts.csv"), check.names = FALSE)
   paired <- tts_cv_paired_gain_data(contrast_csv)
   stopifnot(identical(unique(paired$weighting[paired$scope == "cohort"]), "equal_session"))
+  m2_m1 <- paired$reference_model == "M2" & paired$candidate_model == "M1"
+  stopifnot(identical(unique(paired$comparison[m2_m1]), "M2 MSE \u2212 M1 MSE"))
   contrast_export <- utils::read.csv(first$source_path[grepl("contrasts", first$source_path)][1], check.names = FALSE)
   stopifnot(identical(names(contrast_export), c("reference_model", "candidate_model", "analysis", "scope",
     "weighting", "mouse", "session", "reference_mse", "candidate_mse", "mse_improvement",
