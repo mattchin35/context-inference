@@ -77,6 +77,7 @@ check_tts_cv_report_manifest <- function(manifest, run_dir) {
               "residual", "block", "reward", "side", "long-latency")
   stopifnot(all(vapply(topics, function(topic) grepl(topic, captions, ignore.case = TRUE), logical(1))))
   stopifnot(grepl("M4", captions, fixed = TRUE), grepl("incomplete", captions, ignore.case = TRUE))
+  stopifnot(grepl("4 held-out blocks", captions, fixed = TRUE))
   invisible(TRUE)
 }
 
@@ -128,4 +129,34 @@ test_tts_cv_saved_report <- function() {
   invisible(TRUE)
 }
 
+# A completed run whose predictions all failed still has a readable report.
+# Input: none. Output: invisible TRUE or an acceptance failure.
+test_tts_cv_report_without_scores <- function() {
+  root <- get_tts_cv_report_test_root()
+  run_dir <- tempfile("unavailable_tts_cv_", tmpdir = file.path(dirname(dirname(root)), "data"))
+  stopifnot(dir.create(run_dir))
+  on.exit(unlink(run_dir, recursive = TRUE))
+  write_tts_cv_report_fixture(run_dir)
+  for (name in c("predictions", "model_scores", "contrasts")) {
+    path <- file.path(run_dir, paste0(name, ".csv"))
+    table <- utils::read.csv(path)
+    if (name == "predictions") {
+      value_columns <- c("predicted_tts", "residual", "squared_error")
+      table$status <- "prediction_error"
+    } else {
+      value_columns <- if (name == "model_scores") {
+        c("rmse_equal_session", "rmse_pooled_blocks", "rmse_equal_mouse")
+      } else c("reference_mse", "candidate_mse", "mse_improvement", "rmse_improvement")
+      table$n_scored <- 0L
+      table$status <- "incomplete"
+    }
+    for (column in value_columns) table[[column]] <- NA_real_
+    utils::write.csv(table, path, row.names = FALSE)
+  }
+  report <- plot_tts_cv(run_dir)
+  check_tts_cv_report_manifest(report, run_dir)
+  invisible(TRUE)
+}
+
 test_tts_cv_saved_report()
+test_tts_cv_report_without_scores()
