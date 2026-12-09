@@ -246,6 +246,16 @@ test_tts_criterion_saved_report <- function() {
   unavailable_data <- utils::read.csv(file.path(unavailable_report, "session_plot_data.csv"))
   stopifnot(file.exists(file.path(unavailable_report, "session_fits_mouse_a_session_1.png")),
             setequal(unavailable_data$row_id, focus$blocks$row_id), all(unavailable_data$row_type == "block"))
+
+  focus$blocks <- focus$blocks[FALSE, ]
+  focus$features$status <- "insufficient_blocks"
+  focus$features$n_valid_blocks <- 0L
+  fixture$session_results[[1L]] <- focus
+  empty_run <- write_tts_criterion_report_fixture(file.path(scratch_root, "empty"), fixture)
+  empty_report <- plot_tts_criterion(empty_run, session_id = "mouse_a_session_1")
+  empty_data <- utils::read.csv(file.path(empty_report, "session_plot_data.csv"))
+  stopifnot(file.exists(file.path(empty_report, "session_fits_mouse_a_session_1.png")),
+            nrow(empty_data) == 0L, "row_id" %in% names(empty_data))
   invisible(TRUE)
 }
 
