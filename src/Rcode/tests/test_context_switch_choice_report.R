@@ -21,15 +21,15 @@ make_context_switch_choice_report_fixture <- function() {
   measure_values <- list(
     switch_persistence = list(
       choice_probability = list(
-        mouse_A = list(`criterion-met` = c(.80, .60, .40, .50), `criterion-unmet` = c(.40, .25, .10, NA_real_)),
+        mouse_A = list(`criterion-met` = c(.80, .60, .40, .50), `criterion-unmet` = c(.40, .25, .10, .10)),
         mouse_B = list(`criterion-met` = c(.70, .50, .40, .60), `criterion-unmet` = c(.30, .20, .20, NA_real_))),
       retention = list(
-        mouse_A = list(`criterion-met` = c(1, .70, .50, .25), `criterion-unmet` = c(1, .60, .30, 0)),
+        mouse_A = list(`criterion-met` = c(1, .70, .50, .25), `criterion-unmet` = c(1, .60, .30, .10)),
         mouse_B = list(`criterion-met` = c(1, .60, .40, .20), `criterion-unmet` = c(1, .50, .20, 0)))),
     post_first_correct_accuracy = list(
       choice_probability = list(
-        mouse_A = list(`criterion-met` = c(1, .90, .75, .70, .60), `criterion-unmet` = c(1, .80, .60, .50, .40)),
-        mouse_B = list(`criterion-met` = c(1, .85, .70, .65, .55), `criterion-unmet` = c(1, .75, .55, .45, .35))))
+        mouse_A = list(`criterion-met` = c(1, .90, .75, .70, .60), `criterion-unmet` = c(1, .80, .60, .50, NA_real_)),
+        mouse_B = list(`criterion-met` = c(1, .85, .70, .65, .55), `criterion-unmet` = c(1, .75, .55, .45, NA_real_))))
   )
   rows <- list()
   for (mouse in mice) for (label in labels) for (outcome in outcomes) {
@@ -41,6 +41,7 @@ make_context_switch_choice_report_fixture <- function() {
       n_sessions <- if (mouse == "mouse_A") 2L else 1L
       if (outcome == "switch_persistence" && measure == "choice_probability" &&
           label == "criterion-unmet" && position == 4L) n_sessions <- if (mouse == "mouse_A") 1L else 0L
+      if (!is.finite(mean_value)) n_sessions <- 0L
       blocks <- if (is.finite(mean_value)) 10L * n_sessions else 0L
       starting_blocks <- if (measure == "retention" && is.finite(mean_value)) 10L * n_sessions else NA_integer_
       remaining_blocks <- if (measure == "retention" && is.finite(mean_value)) as.integer(round(mean_value * starting_blocks)) else NA_integer_
@@ -55,11 +56,16 @@ make_context_switch_choice_report_fixture <- function() {
   mouse_estimates <- do.call(rbind, rows)
   cohort_rows <- list()
   keys <- c("label", "outcome", "stratum", "position", "measure", "rule_id", "rule_version")
+  # The fixture has exactly one cohort point with only mouse_A paired, and a
+  # separate choice with neither mouse paired. Retention keeps both mice.
   for (indices in split(seq_len(nrow(mouse_estimates)), interaction(mouse_estimates[keys], drop = TRUE, lex.order = TRUE))) {
     cell <- mouse_estimates[indices, , drop = FALSE]
+    if (cell$position[1L] == 4L && cell$measure[1L] == "choice_probability") {
+      cell <- if (cell$outcome[1L] == "switch_persistence") cell[cell$mouse == "mouse_A", ] else cell[FALSE, ]
+    }
     values <- cell$mean[is.finite(cell$mean)]
     cohort_rows[[length(cohort_rows) + 1L]] <- data.frame(
-      cell[1L, keys, drop = FALSE], mean = if (length(values)) mean(values) else NA_real_,
+      mouse_estimates[indices[1L], keys, drop = FALSE], mean = if (length(values)) mean(values) else NA_real_,
       sd = if (length(values) >= 2L) stats::sd(values) else NA_real_, n_mice = length(values),
       mice = paste(cell$mouse[is.finite(cell$mean)], collapse = ";"),
       n_sessions = sum(cell$n_sessions[is.finite(cell$mean)]), blocks = sum(cell$blocks[is.finite(cell$mean)]),
@@ -120,13 +126,15 @@ check_context_switch_choice_cohort_plot <- function(run_dir, report_dir, fixture
     plot_data$label == "criterion-met" & plot_data$measure == "choice_probability" & plot_data$position == 4L, ]
   unmet_four <- plot_data[plot_data$panel == "persistence" & plot_data$outcome == "switch_persistence" &
     plot_data$label == "criterion-unmet" & plot_data$measure == "choice_probability" & plot_data$position == 4L, ]
-  stopifnot(nrow(met_four) == 1L, met_four$mean == .55, met_four$n_mice == 2L,
-    nrow(unmet_four) == 1L, is.na(unmet_four$mean), unmet_four$n_mice == 1L,
+  stopifnot(nrow(met_four) == 1L, met_four$mean == .50, met_four$n_mice == 1L, met_four$mice == "mouse_A",
+    nrow(unmet_four) == 1L, unmet_four$mean == .10, unmet_four$n_mice == 1L, unmet_four$mice == "mouse_A",
     is.na(unmet_four$lower), is.na(unmet_four$upper))
+  accuracy_four <- plot_data[plot_data$panel == "accuracy" & plot_data$position == 4L, ]
+  stopifnot(nrow(accuracy_four) == 2L, all(is.na(accuracy_four$mean)), all(accuracy_four$n_mice == 0L))
   retained_four <- plot_data[plot_data$panel == "retention" & plot_data$label == "criterion-unmet" &
     plot_data$measure == "retention" & plot_data$position == 4L, ]
-  stopifnot(nrow(retained_four) == 1L, retained_four$mean == 0, retained_four$n_mice == 2L,
-    retained_four$starting_blocks > 0, retained_four$remaining_blocks == 0)
+  stopifnot(nrow(retained_four) == 1L, retained_four$mean == .05, retained_four$n_mice == 2L,
+    retained_four$starting_blocks == 30L, retained_four$remaining_blocks == 2L)
   for (row in seq_len(nrow(fixture$cohort_estimates))) {
     expected <- fixture$cohort_estimates[row, ]
     observed <- plot_data[plot_data$label == expected$label & plot_data$outcome == expected$outcome &
