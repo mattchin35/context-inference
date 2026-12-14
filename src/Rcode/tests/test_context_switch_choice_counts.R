@@ -86,6 +86,18 @@ test_choice_counts <- function(module, scratch) {
   utils::write.csv(f$detail, accuracy_detail, row.names = FALSE)
   stopifnot(combined_accuracy(collect(f$roster, cached = disputed)$counts, 4)$blocks == 1L)
 
+  # Directional totals can agree while the first-correct anchor is invalid.
+  wrong_anchor <- f$a
+  wrong_anchor$n_correct[wrong_anchor$choice_trial_after_first_correct == 0L] <- c(1L, 0L, 1L)
+  utils::write.csv(wrong_anchor, accuracy_summary, row.names = FALSE)
+  anchor <- combined_accuracy(collect(f$roster)$counts, 0)
+  stopifnot(anchor$successes == 2L, anchor$blocks == 2L, anchor$source_status == "verified_detail")
+  invalid_detail <- f$detail
+  invalid_detail$correct[1L] <- FALSE
+  utils::write.csv(invalid_detail, accuracy_detail, row.names = FALSE)
+  anchor <- combined_accuracy(collect(f$roster)$counts, 0)
+  stopifnot(is.na(anchor$successes), anchor$source_status == "unavailable")
+
   utils::write.csv(rbind(f$a, f$a[1L, ]), accuracy_summary, row.names = FALSE)
   expect_choice_count_error(collect(f$roster), "duplicate")
   unlink(accuracy_summary)
