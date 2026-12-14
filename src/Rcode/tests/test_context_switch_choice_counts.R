@@ -55,6 +55,24 @@ test_choice_counts <- function(module, scratch) {
             all(counts$blocks[counts$outcome == "switch_persistence" & counts$stratum == "combined"] == c(2, 1, 1, 1)))
   stopifnot(nrow(initial$manifest) == 2L, identical(initial, collect(f$roster, cached = initial)))
 
+  # Count reads to distinguish actual cache reuse from identical recomputation.
+  collect_one <- module$collect_one_choice_summary
+  reads <- 0L
+  module$collect_one_choice_summary <- function(entry) {
+    reads <<- reads + 1L
+    collect_one(entry)
+  }
+  on.exit(module$collect_one_choice_summary <- collect_one, add = TRUE)
+  stopifnot(identical(initial, collect(f$roster, cached = initial)), reads == 0L)
+  stale <- initial
+  stale$identity$version <- "older-collector"
+  stopifnot(identical(initial, collect(f$roster, cached = stale)), reads == 2L)
+  fresh_roster <- collect(f$roster, cached = initial, roster_sha256 = "new-roster-digest")
+  stopifnot(reads == 4L, identical(fresh_roster$counts, initial$counts))
+  second <- transform(f$roster, session = "CT999_2026-06-10_143852")
+  scope <- collect(rbind(f$roster, second), cached = initial)
+  stopifnot(reads == 8L, nrow(scope$counts) == 54L)
+
   # Verify a true internal gap and a short summary against matching detail.
   for (rows in list(f$a$choice_trial_after_first_correct != 4,
                     f$a$choice_trial_after_first_correct <= 3, rep(FALSE, nrow(f$a)))) {
