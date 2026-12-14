@@ -96,6 +96,24 @@ test_choice_inference <- function(module, path, summary) {
             formula(numeric())$n_paired == 0L)
   untested <- module$adjust_choice_pvalues(c(0.01, 0.04, NA, 0.2, 0.3))
   stopifnot(isTRUE(all.equal(untested, c(.05, .16, NA, .60, .60))))
+
+  # A tiny nonzero average from offsetting positions is a tie as computed,
+  # with its original magnitude intact. Other outcomes have separate families.
+  met_rows <- mouse$label == "criterion-met"
+  mouse$mean[met_rows] <- c(.75, .25 + 2^-51, .5, .5)[mouse$position[met_rows]]
+  accuracy <- transform(mouse, outcome = "post_first_correct_accuracy", mean = .5)
+  module$save_choice_mouse_estimates(rbind(mouse, accuracy), path)
+  first_family <- module$infer_context_switch_choices(path)$inference
+  average_ties <- subset(first_family, outcome == "switch_persistence" & contrast == "average")
+  expected <- mean(100 * (c(.75, .25 + 2^-51, .5, .5) - .5))
+  stopifnot(expected != 0, abs(expected) < 1e-12, average_ties$n_ties == 5L,
+            average_ties$mean_pp == expected, is.na(average_ties$p_raw))
+  accuracy$mean[met_rows] <- .75
+  module$save_choice_mouse_estimates(rbind(mouse, accuracy), path)
+  second_family <- module$infer_context_switch_choices(path)$inference
+  stopifnot(identical(subset(first_family, outcome == "switch_persistence"),
+                      subset(second_family, outcome == "switch_persistence")),
+            all(subset(second_family, outcome == "post_first_correct_accuracy")$p_holm == .3125))
 }
 
 implementation <- "src/Rcode/context_switch_choice_summaries.R"
