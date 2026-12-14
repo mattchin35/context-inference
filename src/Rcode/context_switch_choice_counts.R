@@ -13,10 +13,10 @@ rm(.choice_frame, .choice_counts_file)
 
 # Args: roster data.frame(n,3+) with character mouse, session, input_csv paths;
 # cached optional previous result from this function; roster_sha256 optional
-# pinned roster digest. Returns keyed counts (27 rows per session), a per-file
-# manifest (2 rows per session), and a collector identity. Counts and choice
-# positions are dimensionless. Unavailable counts are integer NA.
-collect_choice_counts <- function(roster, cached = NULL, roster_sha256 = NULL) {
+# pinned roster digest; workers positive integer. Returns keyed counts (27 rows
+# per session), a per-file manifest (2 rows per session), and a collector
+# identity. Counts and positions are dimensionless. Unavailable counts are NA.
+collect_choice_counts <- function(roster, cached = NULL, roster_sha256 = NULL, workers = 1L) {
   validate_tts_cv_roster(roster)
   validate_tts_cv_columns(roster, "input_csv", "choice roster")
   validate_tts_cv_ids(roster$input_csv, "choice input_csv")
@@ -46,18 +46,35 @@ collect_choice_counts <- function(roster, cached = NULL, roster_sha256 = NULL) {
   }
 
   counts <- vector("list", nrow(manifest))
+  refresh <- rep(TRUE, nrow(manifest))
   for (index in seq_len(nrow(manifest))) {
     entry <- manifest[index, , drop = FALSE]
     if (reuse && identical(entry, cached$manifest[index, , drop = FALSE])) {
       counts[[index]] <- cached$counts[cached$counts$session == entry$session &
                                       cached$counts$outcome == entry$outcome, , drop = FALSE]
-      next
+      refresh[index] <- FALSE
     }
-    result <- collect_one_choice_summary(entry)
-    manifest$detail_checked[index] <- result$detail_checked
-    manifest$detail_sha256[index] <- result$detail_sha256
-    counts[[index]] <- cbind(entry[rep(1L, nrow(result$counts)), c("mouse", "session", "outcome")],
-                             result$counts)
+  }
+  # Each worker handles the two outcome files from one session in sequence.
+  jobs <- split(which(refresh), manifest$session[refresh])
+  # Input: manifest row indices for one session. Returns per-outcome counts.
+  collect_session <- function(indices) lapply(indices, function(index) collect_one_choice_summary(manifest[index, , drop = FALSE]))
+  results <- if (workers > 1L && length(jobs) > 1L && .Platform$OS.type != "windows") {
+    parallel::mclapply(jobs, collect_session, mc.cores = min(workers, length(jobs)), mc.set.seed = FALSE)
+  } else lapply(jobs, collect_session)
+  for (job in seq_along(jobs)) {
+    if (inherits(results[[job]], "try-error") || length(results[[job]]) != length(jobs[[job]])) {
+      stop("Choice collection failed for ", names(jobs)[job], ": ", as.character(results[[job]]), call. = FALSE)
+    }
+    for (item in seq_along(jobs[[job]])) {
+      index <- jobs[[job]][item]
+      result <- results[[job]][[item]]
+      entry <- manifest[index, , drop = FALSE]
+      manifest$detail_checked[index] <- result$detail_checked
+      manifest$detail_sha256[index] <- result$detail_sha256
+      counts[[index]] <- cbind(entry[rep(1L, nrow(result$counts)), c("mouse", "session", "outcome")],
+                               result$counts)
+    }
   }
   counts <- do.call(rbind, counts)
   rownames(counts) <- NULL
@@ -120,10 +137,13 @@ collect_one_choice_summary <- function(entry) {
               grid$successes[intact] != checked_successes[intact])) {
         detail <- simpleError("Trial detail differs from summary at undisputed positions.")
       } else {
+        original <- ifelse(reported[flagged], paste(grid$successes[flagged], grid$blocks[flagged], sep = "/"), "omitted")
+        replacement <- paste(checked_successes[flagged], checked_blocks[flagged], sep = "/")
         grid$blocks[flagged] <- checked_blocks[flagged]
         grid$successes[flagged] <- checked_successes[flagged]
         grid$source_status[flagged] <- "verified_detail"
-        grid$reason[flagged] <- "Disputed summary cell verified against trial detail."
+        grid$reason[flagged] <- paste("Disputed summary cell verified against trial detail.",
+                                     "Summary", original, "detail", replacement)
       }
     }
     if (inherits(detail, "error")) {
@@ -158,7 +178,7 @@ validate_choice_count_rows <- function(table, strata, first, label) {
 # Args: complete stratum/position grid with candidate zeros, logical original-
 # row mask, and outcome flag. Returns logical rows requiring trial verification.
 flag_choice_count_cells <- function(grid, reported, persistence) {
-  flagged <- !reported & !persistence & grid$position <= 4L
+  flagged <- !persistence & ((!reported & grid$position <= 4L) | invalid_accuracy_anchor(grid))
   for (rows in split(seq_len(nrow(grid)), grid$stratum)) {
     rows <- rows[order(grid$position[rows])]
     positive <- rows[grid$blocks[rows] > 0]
@@ -184,6 +204,10 @@ flag_choice_count_cells <- function(grid, reported, persistence) {
   flagged
 }
 
+# Input: keyed accuracy counts. Returns a logical mask for invalid position-0
+# rows. A first-correct anchor contributes one success per supported block.
+invalid_accuracy_anchor <- function(counts) counts$position == 0L & counts$successes != counts$blocks
+
 # Args: source manifest entry, allowed strata, first choice index and matching
 # trial file digest. Returns canonical detail counts from the read-only Python CLI.
 read_verified_choice_counts <- function(entry, strata, first, digest) {
@@ -202,5 +226,8 @@ read_verified_choice_counts <- function(entry, strata, first, digest) {
   table <- utils::read.csv(text = result, colClasses = c("character", rep("numeric", 3L)),
                             stringsAsFactors = FALSE)
   validate_choice_count_rows(table, strata, first, entry$detail_path)
+  if (first == 0L && any(invalid_accuracy_anchor(table))) {
+    stop("Trial detail has an incorrect first-correct anchor.", call. = FALSE)
+  }
   table
 }
