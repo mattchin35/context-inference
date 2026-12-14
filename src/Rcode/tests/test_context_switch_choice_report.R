@@ -204,6 +204,22 @@ test_context_switch_choice_saved_report <- function() {
   cli_status <- attr(cli, "status")
   if (is.null(cli_status)) cli_status <- 0L
   stopifnot(cli_status == 0L)
+
+  # Model the single-session pilot where only one group is present.
+  pilot_root <- file.path(scratch, "pilot")
+  pilot <- fixture
+  pilot$mouse_estimates <- subset(fixture$mouse_estimates, mouse == "mouse_A")
+  pilot$mouse_estimates$n_sessions <- as.integer(pilot$mouse_estimates$label == "criterion-met")
+  pilot$mouse_estimates$mean[pilot$mouse_estimates$n_sessions == 0L] <- NA_real_
+  pilot$mouse_estimates$sd <- NA_real_
+  pilot$cohort_estimates$mean <- pilot$cohort_estimates$sd <- NA_real_
+  pilot$cohort_estimates$n_mice <- 0L
+  pilot$cohort_estimates$mice <- ""
+  pilot$paired_mouse_estimates <- pilot$paired_mouse_estimates[FALSE, ]
+  pilot_dir <- write_context_switch_choice_report_fixture(pilot_root, pilot)
+  pilot_report <- plot_context_switch_choice_comparison(pilot_dir)
+  stopifnot(all(file.exists(file.path(pilot_report, c("choice_comparison_cohort.png",
+    "choice_comparison_mouse_A.png", "paired_mouse_differences.png")))))
   invisible(TRUE)
 }
 
