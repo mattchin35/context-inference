@@ -31,14 +31,16 @@ run_context_switch_choice_comparison <- function(classification_run, roster_path
   directories <- if (dir.exists(plan$output_root)) rev(sort(list.dirs(plan$output_root, full.names = TRUE, recursive = FALSE))) else character()
   cached <- find_choice_count_cache(directories, plan)
   collected <- collect_choice_counts(plan$roster, cached, plan$roster_sha256, plan$workers)
-  key <- list(version = "context_switch_choice_comparison_v1", classification_run = plan$classification_run,
+  key <- list(version = "context_switch_choice_comparison_v2", r_version = R.version.string,
+              classification_run = plan$classification_run,
               classification_marker_sha256 = plan$classification_marker_sha256, roster_path = plan$roster_path,
               scope = plan$scope, rule_id = plan$rule_id, rule_version = plan$rule_version,
               counts_identity = collected$identity, source_manifest = collected$manifest,
               source_sha256 = tts_cv_sha256(.choice_runner_root, choice_comparison_sources()))
   if (!rerun) {
+    required <- c("metadata.rds", "mouse_estimates.rds", if (plan$rule_id == "fitted_primary") "inference.csv")
     for (directory in directories) {
-      marker <- read_choice_completion(directory, c("metadata.rds", "inference.csv", "mouse_estimates.rds"))
+      marker <- read_choice_completion(directory, required)
       if (!is.null(marker) && identical(marker$cache_key, key) &&
           !is.null(read_choice_completion(directory, names(marker$output_sha256)))) return(directory)
     }
@@ -137,7 +139,7 @@ find_choice_count_cache <- function(directories, plan) {
 choice_comparison_sources <- function() {
   plotting <- "src/Rcode/plot_context_switch_choice_comparison.R"
   c(file.path("src/Rcode", c("run_context_switch_choice_comparison.R", "context_switch_choice_counts.R",
-      "context_switch_choice_summaries.R", tts_cv_source_names())),
+      "context_switch_choice_summaries.R", "context_switch_paired_inference.R", tts_cv_source_names())),
     if (file.exists(file.path(.choice_runner_root, plotting))) plotting,
     file.path("src/behavior_analysis", c("verify_context_switch_choice_counts.py", "switch_persistence.py", "project_utils.py")),
     "pyproject.toml", "uv.lock")
@@ -184,7 +186,7 @@ publish_choice_comparison <- function(directory, plan, key, collected, started) 
   membership <- table(factor(plan$labels$label, levels = c(choice_labels, "unavailable")))
   membership_by_mouse <- as.data.frame.matrix(table(plan$labels$mouse, factor(plan$labels$label, levels = names(membership))))
   metadata <- list(generator = "run_context_switch_choice_comparison", version = key$version,
-    rule_id = plan$rule_id, rule_version = plan$rule_version,
+    r_version = key$r_version, rule_id = plan$rule_id, rule_version = plan$rule_version,
     rule_definition = if (plan$rule_id == "fitted_primary" && plan$rule_version == "1")
       "Additive M3 at lambda.min. Criterion met requires |B| < 0.5, A <= 4, and residual IQR <= 3.",
     classification_run = plan$classification_run, classification_marker_sha256 = plan$classification_marker_sha256,
@@ -192,6 +194,8 @@ publish_choice_comparison <- function(directory, plan, key, collected, started) 
     count_source_manifest = collected$manifest, membership = membership, membership_by_mouse = membership_by_mouse,
     units = list(mean = "proportion", sd = "proportion", difference_pp = "percentage points", blocks = "count"),
     inference_family_size = if (!is.null(inference)) setNames(rep(5L, 2L), choice_outcomes),
+    inference_methods = if (!is.null(inference)) choice_inference_methods(),
+    signed_rank_zero_tolerance_pp = if (!is.null(inference)) 1e-12,
     sign_tie_tolerance_pp = 1e-12, workers = plan$workers, seed = NULL, cache_key = key)
   save_tts_cv_rds(metadata, file.path(directory, "metadata.rds"))
   unsupported <- collected$counts[collected$counts$source_status == "unavailable", ]
@@ -214,18 +218,49 @@ publish_choice_comparison <- function(directory, plan, key, collected, started) 
   save_tts_cv_rds(list(cache_key = key, output_sha256 = tts_cv_sha256(directory, output_files)), file.path(directory, "complete.rds"))
 }
 
+# Input: none. Returns the two-sided test definitions and output column map.
+# Zero and tie tolerances, in percentage points, are recorded in run metadata.
+choice_inference_methods <- function() {
+  list(primary = list(method = "paired t-test", alternative = "two.sided", adjustment = "holm",
+                      p_raw = "p_t_raw", p_holm = "p_t_holm", p_bonferroni = "p_t_bonferroni"),
+       secondary = list(method = "exact Wilcoxon signed-rank test", alternative = "two.sided",
+                        p_raw = "p_wilcoxon_raw", p_holm = "p_wilcoxon_holm", p_bonferroni = "p_wilcoxon_bonferroni"),
+       historical_sign = list(method = "exact sign test", alternative = "two.sided", p_raw = "p_raw", p_holm = "p_holm"))
+}
+
 # Input: primary inference table with effects in percentage points. Returns
-# Markdown lines describing the four-choice means and their contributing mice.
+# Markdown lines describing the four-choice means, intervals and paired tests.
 describe_choice_inference <- function(inference) {
+  methods <- c("The December 14 review used a two-sided exact sign test for consistency of direction. Its results are `p_raw` and `p_holm`.",
+               "The primary two-sided paired t-test tests the mean within-mouse change. The primary adjusted p-value is `p_t_holm`.",
+               "The secondary test uses two-sided exact Wilcoxon signed ranks. See `p_wilcoxon_raw`, `p_wilcoxon_holm`, and `p_wilcoxon_bonferroni`.",
+               "Ordinary Bonferroni for the paired t-test is `p_t_bonferroni`. Each method adjusts over five planned contrasts per outcome.",
+               "Pointwise 95% t intervals describe the mean change in percentage points conditional on the session labels. They assume independent mice and approximately normal paired differences.")
   if (all(inference$n_paired == 0L)) {
-    return("No mouse had both groups at any primary contrast. Paired estimates and preliminary sign tests are unavailable.")
+    return(c(methods, "No mouse had both groups at any primary contrast. Paired estimates and tests are unavailable."))
   }
   average <- inference[inference$contrast == "average", ]
   outcomes <- c(switch_persistence = "Previous-side choice probability", post_first_correct_accuracy = "Correct choice probability")
-  available <- average$n_paired > 0L
-  c(sprintf("Across choices 1-4, %s differed by %+.2f percentage points in criterion-met sessions (%d paired mice).",
-            tolower(outcomes[average$outcome[available]]), average$mean_pp[available], average$n_paired[available]),
-    sprintf("%s had no mice paired at all four choices.", outcomes[average$outcome[!available]]))
+  lines <- character(nrow(average))
+  for (index in seq_len(nrow(average))) {
+    row <- average[index, , drop = FALSE]
+    outcome <- outcomes[[row$outcome]]
+    if (row$n_paired == 0L) {
+      lines[index] <- sprintf("%s had no mice paired at all four choices.", outcome)
+      next
+    }
+    effect <- sprintf("Across choices 1-4, %s differed by %+.2f percentage points in criterion-met sessions (%d paired mice).",
+                      tolower(outcome), row$mean_pp, row$n_paired)
+    primary <- if (is.finite(row$p_t_holm)) {
+      sprintf("Pointwise 95%% CI %+.2f to %+.2f percentage points. Paired t Holm p = %s.",
+              row$ci_lower_pp, row$ci_upper_pp, format.pval(row$p_t_holm, digits = 3))
+    } else paste0("Paired t and its interval are unavailable (", gsub("_", " ", row$t_reason, fixed = TRUE), ").")
+    secondary <- if (is.finite(row$p_wilcoxon_holm)) {
+      paste0("Exact Wilcoxon Holm p = ", format.pval(row$p_wilcoxon_holm, digits = 3), ".")
+    } else "Exact Wilcoxon inference is unavailable."
+    lines[index] <- paste(effect, primary, secondary)
+  }
+  c(methods, lines)
 }
 
 # Input: commandArgs via --classification-run, --roster and --output-root;

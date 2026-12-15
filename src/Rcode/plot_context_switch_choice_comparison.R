@@ -30,8 +30,8 @@ verify_choice_plot_inputs <- function(run_dir, marker, required) {
 }
 
 # Return validated metadata and the selected rule identity.
-# Args: run_dir existing output directory. Returns list(metadata, marker,
-# rule_id, rule_version), after checking that metadata and mouse estimates agree.
+# Args: run_dir existing output directory. Returns metadata, marker, selected
+# rule identity, and the verified v2 primary inference table when applicable.
 read_choice_plot_metadata <- function(run_dir) {
   metadata_path <- file.path(run_dir, "metadata.rds")
   marker_path <- file.path(run_dir, "complete.rds")
@@ -43,10 +43,16 @@ read_choice_plot_metadata <- function(run_dir) {
   if (!is.list(metadata) || !is.list(marker) || is.null(metadata$rule_id) || is.null(metadata$rule_version)) {
     stop("Choice comparison metadata or completion marker is malformed.", call. = FALSE)
   }
+  has_inference <- identical(metadata$version, "context_switch_choice_comparison_v2") &&
+    identical(metadata$rule_id, "fitted_primary")
+  if (has_inference && is.null(marker$output_sha256)) {
+    stop("complete.rds does not cover saved v2 inference.csv hashes.", call. = FALSE)
+  }
   verify_choice_plot_inputs(run_dir, marker, c("metadata.rds", "mouse_estimates.rds",
-    "cohort_estimates.csv", "paired_mouse_estimates.csv"))
+    "cohort_estimates.csv", "paired_mouse_estimates.csv", if (has_inference) "inference.csv"))
   list(metadata = metadata, marker = marker, rule_id = as.character(metadata$rule_id),
-       rule_version = as.character(metadata$rule_version))
+       rule_version = as.character(metadata$rule_version),
+       inference = if (has_inference) read_choice_plot_table(run_dir, "inference.csv"))
 }
 
 # Require the common B2 summary keys before selecting the combined-side rule.
@@ -188,8 +194,12 @@ write_choice_layout_png <- function(persistence, retention, accuracy, caption, p
   grDevices::png(path, width = 14, height = 9, units = "in", res = 160, bg = "white")
   on.exit(grDevices::dev.off(), add = TRUE)
   grid::grid.newpage()
+  caption_text <- paste(strwrap(caption, width = 125), collapse = "\n")
+  caption_style <- grid::gpar(fontsize = 8, lineheight = 1.05)
+  text_height <- grid::convertHeight(grid::grobHeight(grid::textGrob(caption_text, gp = caption_style)), "in", valueOnly = TRUE)
+  caption_height <- max(0.58, text_height + 0.15)
   grid::pushViewport(grid::viewport(layout = grid::grid.layout(4L, 2L,
-    heights = grid::unit(c(0.28, 1.5, 0.52, 0.58), c("in", "null", "null", "in")))))
+    heights = grid::unit(c(0.28, 1.5, 0.52, caption_height), c("in", "null", "null", "in")))))
   grid::grid.text("Conditional choice outcomes by criterion group",
     vp = grid::viewport(layout.pos.row = 1L, layout.pos.col = 1:2),
     gp = grid::gpar(fontsize = 14, fontface = "bold"))
@@ -199,23 +209,44 @@ write_choice_layout_png <- function(persistence, retention, accuracy, caption, p
   caption_view <- grid::viewport(layout.pos.row = 4L, layout.pos.col = 1:2,
     x = grid::unit(0, "npc"), y = grid::unit(1, "npc"), width = grid::unit(1, "npc"), height = grid::unit(1, "npc"),
     just = c("left", "top"), clip = "on")
-  grid::grid.text(paste(strwrap(caption, width = 125), collapse = "\n"),
+  grid::grid.text(caption_text,
     x = grid::unit(0.015, "npc"), y = grid::unit(0.97, "npc"), just = c("left", "top"),
-    vp = caption_view, gp = grid::gpar(fontsize = 8, lineheight = 1.05))
+    vp = caption_view, gp = caption_style)
   invisible(NULL)
 }
 
 # Add group support counts and units to the cohort figure caption.
-# Args: metadata list with rule and membership fields.
+# Args: metadata list with rule and membership fields and optional verified
+# inference data.frame (with average differences in percentage points).
 # Returns character(1) caption describing rule, groups and source support.
-choice_cohort_caption <- function(metadata) {
+choice_cohort_caption <- function(metadata, inference = NULL) {
   membership <- metadata$membership
   if (is.null(membership)) membership <- metadata$membership_counts
   membership_text <- if (is.null(membership)) "Membership counts are recorded in metadata." else
     paste(paste(names(membership), as.integer(membership), sep = " "), collapse = "; ")
   definition <- if (is.null(metadata$rule_definition)) "" else metadata$rule_definition
-  sprintf("Rule %s version %s. %s Membership %s. Labels and conditional persistence share first-correct evidence. Each curve averages paired mice at that position; shading is plus or minus one sample SD across mice when at least two contribute. Accuracy position 0 is the first correct choice.",
-    metadata$rule_id, metadata$rule_version, definition, membership_text)
+  caption <- sprintf("Rule %s version %s. %s Membership %s. Labels and conditional persistence share first-correct evidence. Each curve averages paired mice at that position; shading is plus or minus one sample SD across mice when at least two contribute. Accuracy position 0 is the first correct choice.",
+                     metadata$rule_id, metadata$rule_version, definition, membership_text)
+  scope_type <- if (is.list(metadata$scope)) metadata$scope$type else metadata$scope
+  if (is.null(inference) || !identical(metadata$version, "context_switch_choice_comparison_v2") ||
+      !identical(metadata$rule_id, "fitted_primary") || !identical(scope_type, "cohort")) return(caption)
+  validate_choice_plot_table(inference, c("rule_id", "rule_version", "outcome", "contrast", "n_paired", "mean_pp", "p_t_holm"),
+                             "inference.csv")
+  average <- inference[inference$contrast %in% "average" & inference$rule_id %in% metadata$rule_id &
+                         as.character(inference$rule_version) %in% as.character(metadata$rule_version), , drop = FALSE]
+  outcomes <- c(switch_persistence = "Persistence", post_first_correct_accuracy = "Accuracy")
+  if (nrow(average) != length(outcomes) || !setequal(average$outcome, names(outcomes))) {
+    stop("Expected one saved average inference row for each choice outcome.", call. = FALSE)
+  }
+  average <- average[match(names(outcomes), average$outcome), , drop = FALSE]
+  texts <- character(nrow(average))
+  for (index in seq_len(nrow(average))) {
+    row <- average[index, , drop = FALSE]
+    p_value <- if (is.finite(row$p_t_holm)) format.pval(row$p_t_holm, digits = 3) else "unavailable"
+    effect <- if (is.finite(row$mean_pp)) sprintf("%+.2f percentage points", row$mean_pp) else "unavailable effect"
+    texts[index] <- sprintf("%s %s (%d paired mice, Holm p %s)", outcomes[[row$outcome]], effect, row$n_paired, p_value)
+  }
+  paste(caption, "Four-choice averages use the paired t-test with Holm adjustment.", paste0(paste(texts, collapse = ". "), "."))
 }
 
 # Summarize the paired mouse denominator at every position for panel subtitles.
@@ -228,8 +259,9 @@ choice_paired_support_subtitle <- function(data) {
 }
 
 # Create the cross-mouse cohort PNG and the source table used to draw it.
-# Args: tables list(mouse/cohort/paired) and metadata list. Returns plot data.
-write_choice_cohort_figure <- function(tables, metadata, figure_dir) {
+# Args: estimates list(mouse/cohort/paired), metadata, figure path and optional
+# verified inference data.frame. Returns the original keyed plot data.
+write_choice_cohort_figure <- function(tables, metadata, figure_dir, inference = NULL) {
   plot_data <- build_choice_cohort_plot_data(tables$cohort)
   utils::write.csv(plot_data, file.path(figure_dir, "choice_comparison_cohort_source.csv"),
     row.names = FALSE, na = "")
@@ -243,7 +275,7 @@ write_choice_cohort_figure <- function(tables, metadata, figure_dir) {
     ggplot2::theme(legend.position = "none", plot.title = ggplot2::element_text(size = 10))
   accuracy_plot <- choice_probability_panel(accuracy, "Post-first-correct accuracy", "Choice after first correct", c(0, 4), 0:4) +
     ggplot2::labs(subtitle = choice_paired_support_subtitle(accuracy))
-  caption <- choice_cohort_caption(metadata)
+  caption <- choice_cohort_caption(metadata, inference)
   path <- file.path(figure_dir, "choice_comparison_cohort.png")
   write_choice_layout_png(persistence_plot, retention_plot, accuracy_plot, caption, path)
   invisible(plot_data)
@@ -336,7 +368,7 @@ plot_context_switch_choice_comparison <- function(run_dir) {
   tables <- select_choice_plot_estimates(mouse, cohort, paired, completed$rule_id, completed$rule_version)
   figure_dir <- file.path(run_dir, "figures")
   if (!dir.exists(figure_dir) && !dir.create(figure_dir, recursive = TRUE)) stop("Could not create figures directory.", call. = FALSE)
-  write_choice_cohort_figure(tables, metadata, figure_dir)
+  write_choice_cohort_figure(tables, metadata, figure_dir, completed$inference)
   for (mouse_id in unique(tables$mouse$mouse)) {
     write_choice_mouse_figure(tables$mouse[tables$mouse$mouse == mouse_id, , drop = FALSE], metadata, figure_dir)
   }
