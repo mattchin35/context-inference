@@ -4,10 +4,10 @@
 
 | Field | Current state |
 | --- | --- |
-| Authority, 2026-12-14 | User reviewed the CT024 session-order pilot and approved the full report. |
+| Authority, 2026-12-15 | The user chose paired t-tests as primary and Wilcoxon signed-rank tests as secondary, with Holm and Bonferroni output. |
 | Scientific decision | Use the versioned fitted_primary labels for the first figures. Each session receives its own label. The final choice of grouping can be revisited. |
-| Owner and state | Expanded A1-A5 passed. The lead verified the CT024 pilot and full session-order report. No process is active. |
-| Next action | Review the cohort session-order summary before planning the later choice analyses. |
+| Owner and state | Expanded A1-A5 passed. The lead verified both December 15 full-cohort reports with the revised paired inference. No process is active. |
+| Next action | See the [paired inference ledger](context_switch_paired_inference_plan.md#implementation-ledger) for the verified reports. The B4 and session-order sections below document the December 14 sign-test runs. |
 
 The lead updates this table and appends a dated ledger entry at assignment, RED, GREEN, interruption, pilot review and cohort acceptance. Record owner, files, commands and results, commits or pending edits, output path, active process and next action. On resume reconcile the ledger with Git and any active job. Follow the [scientific spec](context_switch_pval_spec.md#stage-3a---session-classification-and-training-history), [criterion implementation record](context_switch_criterion_plan.md#implementation-ledger) and [design guide](SoftwareDesign.md).
 
