@@ -1,5 +1,20 @@
 # Equal-session group estimates and paired-mouse comparisons of choice outcomes.
 
+.choice_summary_file <- NULL
+.choice_summary_frame <- NULL
+for (.choice_summary_frame in rev(sys.frames())) {
+  if (!is.null(.choice_summary_frame$ofile)) {
+    .choice_summary_file <- .choice_summary_frame$ofile
+    break
+  }
+}
+if (is.null(.choice_summary_file)) {
+  .choice_summary_file <- sub("^--file=", "", grep("^--file=", commandArgs(FALSE), value = TRUE)[1L])
+  if (!file.exists(.choice_summary_file)) .choice_summary_file <- gsub("~+~", " ", .choice_summary_file, fixed = TRUE)
+}
+source(file.path(dirname(normalizePath(.choice_summary_file, mustWork = TRUE)), "context_switch_paired_inference.R"), local = TRUE)
+rm(.choice_summary_file, .choice_summary_frame)
+
 choice_labels <- c("criterion-met", "criterion-unmet")
 choice_outcomes <- c("switch_persistence", "post_first_correct_accuracy")
 
@@ -109,30 +124,28 @@ save_choice_mouse_estimates <- function(mouse_estimates, path) {
 }
 
 # Input: finite paired differences in percentage points. Returns one row of
-# effects, pointwise 95% t limits, sign counts, and a two-sided exact p-value.
+# effects, pointwise 95% t limits, and two-sided t, exact signed-rank and sign
+# results. The 1e-12 pp tolerance applies to the rank and sign tests.
 summarize_choice_difference <- function(differences) {
-  n <- length(differences)
-  positive <- sum(differences > 1e-12)
-  negative <- sum(differences < -1e-12)
-  effective <- positive + negative
-  location <- if (n) mean(differences) else NA_real_
-  spread <- if (n >= 2L) stats::sd(differences) else NA_real_
-  has_spread <- is.finite(spread) && spread > 0
-  margin <- if (has_spread) stats::qt(0.975, n - 1L) * spread / sqrt(n) else NA_real_
-  reason <- if (!n) "no_paired_mice" else if (n == 1L) "one_paired_mouse" else if (!has_spread) "zero_sample_sd" else ""
-  if (n && !effective) reason <- paste(c(reason[nzchar(reason)], "no_non_tied_mice"), collapse = ";")
-  data.frame(mean_pp = location, median_pp = if (n) stats::median(differences) else NA_real_,
-             sd_pp = spread, n_paired = n, n_positive = positive, n_negative = negative,
-             n_ties = n - effective, n_effective = effective,
-             d_z = if (has_spread) location / spread else NA_real_,
-             ci_lower_pp = location - margin, ci_upper_pp = location + margin,
-             p_raw = if (effective) stats::binom.test(positive, effective, p = .5)$p.value else NA_real_,
-             reason = reason)
+  paired <- summarize_paired_inference(differences, zero_tolerance = 1e-12)
+  reason <- if (!paired$n_paired) "no_paired_mice" else if (paired$n_paired == 1L) "one_paired_mouse" else if (
+    !is.finite(paired$sd_difference) || paired$sd_difference <= 0
+  ) "zero_sample_sd" else ""
+  if (paired$n_paired && !paired$n_effective) {
+    reason <- paste(c(reason[nzchar(reason)], "no_non_tied_mice"), collapse = ";")
+  }
+  data.frame(mean_pp = paired$mean_difference, median_pp = paired$median_difference, sd_pp = paired$sd_difference,
+             n_paired = paired$n_paired, n_positive = paired$n_positive, n_negative = paired$n_negative,
+             n_ties = paired$n_ties, n_effective = paired$n_effective,
+             d_z = paired$d_z, ci_lower_pp = paired$ci_lower, ci_upper_pp = paired$ci_upper,
+             p_raw = paired$p_sign_raw, reason = reason, t_statistic = paired$t_statistic, t_df = paired$t_df,
+             wilcoxon_v = paired$wilcoxon_v, n_ranked = paired$n_ranked, p_t_raw = paired$p_t_raw,
+             p_wilcoxon_raw = paired$p_wilcoxon_raw, t_reason = paired$t_reason, wilcoxon_reason = paired$wilcoxon_reason)
 }
 
-# Input: one outcome's numeric p-values (NA for untestable rows). Returns
-# adjusted p-values in matching order for a prespecified family of five.
-adjust_choice_pvalues <- function(p) stats::p.adjust(p, method = "holm", n = 5L)
+# Args: one outcome and method's numeric p-values (NA when unavailable) and
+# an adjustment method string. Returns adjusted p-values for five planned contrasts.
+adjust_choice_pvalues <- function(p, method = "holm") stats::p.adjust(p, method = method, n = 5L)
 
 # Inputs: canonical mouse estimates RDS path and primary rule ID/version.
 # Returns ten inference rows and the contributing per-mouse differences in
@@ -162,7 +175,13 @@ infer_context_switch_choices <- function(path, rule_id = "fitted_primary", rule_
                        outcome = outcome_name, contrast = comparison), summarize_choice_difference(differences))
     })
     result <- do.call(rbind, rows)
-    result$p_holm <- adjust_choice_pvalues(result$p_raw)
+    legacy_columns <- seq_len(match("reason", names(result)))
+    result <- cbind(result[legacy_columns], p_holm = adjust_choice_pvalues(result$p_raw), result[-legacy_columns])
+    result$family_size <- 5L
+    result$p_t_holm <- adjust_choice_pvalues(result$p_t_raw)
+    result$p_t_bonferroni <- adjust_choice_pvalues(result$p_t_raw, method = "bonferroni")
+    result$p_wilcoxon_holm <- adjust_choice_pvalues(result$p_wilcoxon_raw)
+    result$p_wilcoxon_bonferroni <- adjust_choice_pvalues(result$p_wilcoxon_raw, method = "bonferroni")
     result
   })
   list(inference = do.call(rbind, results), mouse_differences = paired)
