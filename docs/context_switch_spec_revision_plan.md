@@ -2,7 +2,7 @@
 
 ## Live handoff
 
-**2026-12-15.** Planning complete. The next step is a documentation-only revision of [the scientific specification](context_switch_pval_spec.md) after review. The spec, code and saved results are unchanged by this plan. One editor can complete the passes below in order. On interruption, record the last section checked, any unresolved discrepancy and the next action here.
+**2026-12-15.** All three passes of the [scientific specification](context_switch_pval_spec.md) are complete. Checked the CT024 examples, seven label counts, ten choice contrasts, recorded-order result and incoming heading links. The implementation and saved analyses are unchanged. The remaining scientific questions are listed in the [spec](context_switch_pval_spec.md#open-questions).
 
 ## What readers should learn
 
