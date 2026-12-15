@@ -66,7 +66,8 @@ test_session_order_summaries <- function(module, sessions) {
   mixed$mouse <- rep(paste0("CT91", 0:4), each = 3L)
   mixed$median_order[mixed$label == "criterion-met"] <- c(6, 5, 4, 1, 2)
   test <- module$compare_session_order(mixed)$cohort_comparison
-  stopifnot(test$n_paired == 5L, test$n_ties == 1L, test$n_informative == 4L, test$p_value == .625)
+  stopifnot(test$n_paired == 5L, test$n_ties == 1L, test$n_informative == 4L,
+            isTRUE(all.equal(test$p_value, .625, tolerance = 1e-14)))
   ties <- module$compare_session_order(subset(groups, mouse == "CT902"))$cohort_comparison
   no_pair <- module$compare_session_order(subset(groups, mouse == "CT903"))$cohort_comparison
   stopifnot(ties$n_paired == 1L, ties$median_difference == 0, is.na(ties$p_value), ties$reason == "all_ties",
