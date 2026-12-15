@@ -21,6 +21,145 @@ expect_choice_runner_error <- function(expression, pattern) {
   stopifnot(inherits(failure, "error"), grepl(pattern, conditionMessage(failure), ignore.case = TRUE))
 }
 
+# Args: module and completed choice run path. Returns its inference table after
+# checking v2 provenance, method mappings, and the archived calculation source.
+check_choice_v2_publication <- function(module, directory) {
+  metadata <- readRDS(file.path(directory, "metadata.rds"))
+  marker <- readRDS(file.path(directory, "complete.rds"))
+  shared <- file.path("src", "Rcode", "context_switch_paired_inference.R")
+  archived <- file.path("scripts", shared)
+  methods <- metadata$inference_methods
+  stopifnot(identical(metadata$version, "context_switch_choice_comparison_v2"),
+            identical(metadata$r_version, R.version.string), identical(metadata$cache_key$r_version, R.version.string),
+            identical(metadata$cache_key, marker$cache_key), shared %in% names(metadata$cache_key$source_sha256),
+            file.exists(file.path(directory, archived)),
+            identical(marker$output_sha256[archived], module$tts_cv_sha256(directory, archived)),
+            identical(methods$primary$p_raw, "p_t_raw"), identical(methods$primary$p_holm, "p_t_holm"),
+            identical(methods$primary$p_bonferroni, "p_t_bonferroni"),
+            identical(methods$secondary$p_raw, "p_wilcoxon_raw"), identical(methods$secondary$p_holm, "p_wilcoxon_holm"),
+            identical(methods$secondary$p_bonferroni, "p_wilcoxon_bonferroni"),
+            identical(methods$historical_sign$p_raw, "p_raw"), identical(methods$historical_sign$p_holm, "p_holm"))
+  inference <- utils::read.csv(file.path(directory, "inference.csv"))
+  fields <- c("p_raw", "p_holm", "p_t_raw", "p_t_holm", "p_t_bonferroni", "p_wilcoxon_raw", "p_wilcoxon_holm", "p_wilcoxon_bonferroni")
+  summary <- paste(readLines(file.path(directory, "SUMMARY.md")), collapse = " ")
+  stopifnot(nrow(inference) == 10L, all(fields %in% names(inference)), all(inference$family_size == 5L),
+            grepl("paired t", summary, ignore.case = TRUE), grepl("Holm", summary, ignore.case = TRUE),
+            grepl("signed.rank|Wilcoxon", summary, ignore.case = TRUE), grepl("Bonferroni", summary, ignore.case = TRUE),
+            grepl("sign test", summary, ignore.case = TRUE), grepl("p_t_holm", summary, fixed = TRUE),
+            grepl("p_raw", summary, fixed = TRUE), grepl("p_holm", summary, fixed = TRUE))
+  inference
+}
+
+# Create a self-consistent older cache fixture in a test-owned run directory.
+# Args: module, directory path, version and optional R-version strings.
+# Returns NULL after rehashing metadata and the legacy numeric table.
+rewrite_choice_cache_fixture <- function(module, directory, version, r_version = NULL) {
+  marker <- readRDS(file.path(directory, "complete.rds"))
+  metadata <- readRDS(file.path(directory, "metadata.rds"))
+  metadata$version <- metadata$cache_key$version <- version
+  metadata$r_version <- metadata$cache_key$r_version <- r_version
+  if (version == "context_switch_choice_comparison_v1") {
+    metadata$inference_methods <- NULL
+    path <- file.path(directory, "inference.csv")
+    inference <- utils::read.csv(path)
+    inference <- inference[seq_len(match("p_holm", names(inference)))]
+    utils::write.csv(inference, path, row.names = FALSE, na = "")
+  }
+  saveRDS(metadata, file.path(directory, "metadata.rds"))
+  marker$cache_key <- metadata$cache_key
+  marker$output_sha256 <- module$tts_cv_sha256(directory, names(marker$output_sha256))
+  saveRDS(marker, file.path(directory, "complete.rds"))
+  stopifnot(!is.null(module$read_choice_completion(directory, names(marker$output_sha256))))
+  invisible(NULL)
+}
+
+# Args: module, writable path, label/roster paths, and one scoped session ID.
+# Returns NULL. A forbidden-refresh stub proves reusable counts were loaded.
+test_choice_v2_cache_migration <- function(module, path, labels, roster_path, session_id) {
+  output <- file.path(path, "test cache migrations")
+  run <- module$run_context_switch_choice_comparison
+  first <- run(labels, roster_path, output, session_id = session_id)
+  legacy <- "context_switch_choice_comparison_v1"
+  current <- "context_switch_choice_comparison_v2"
+  counts <- readRDS(file.path(first, "choice_counts.rds"))
+  rewrite_choice_cache_fixture(module, first, legacy)
+  original_collector <- module$collect_one_choice_summary
+  on.exit(module$collect_one_choice_summary <- original_collector)
+  module$collect_one_choice_summary <- function(...) stop("attempted to recollect a validated outcome")
+  migrated <- run(labels, roster_path, output, session_id = session_id)
+  stopifnot(!identical(migrated, first), identical(counts, readRDS(file.path(migrated, "choice_counts.rds"))))
+  check_choice_v2_publication(module, migrated)
+
+  rewrite_choice_cache_fixture(module, migrated, current, r_version = "R version 4.0.0 (synthetic cache fixture)")
+  previous <- tools::md5sum(file.path(migrated, c("metadata.rds", "inference.csv", "complete.rds")))
+  refreshed <- run(labels, roster_path, output, session_id = session_id)
+  stopifnot(!refreshed %in% c(first, migrated), identical(counts, readRDS(file.path(refreshed, "choice_counts.rds"))),
+            identical(refreshed, run(labels, roster_path, output, session_id = session_id)))
+  check_choice_v2_publication(module, refreshed)
+  forced <- run(labels, roster_path, output, session_id = session_id, rerun = TRUE)
+  stopifnot(!forced %in% c(first, migrated, refreshed), identical(counts, readRDS(file.path(forced, "choice_counts.rds"))),
+            identical(previous, tools::md5sum(names(previous))))
+  invisible(NULL)
+}
+
+# Args: module, synthetic fixture paths and completed run. Returns NULL.
+# Check checkout and archived runner source resolution via absolute CLI paths.
+test_choice_v2_runner_cli <- function(module, path, labels, roster_path, session_id, run_dir) {
+  relative <- file.path("src", "Rcode", "run_context_switch_choice_comparison.R")
+  scripts <- c(file.path(module$.choice_runner_root, relative), file.path(run_dir, "scripts", relative))
+  output <- file.path(path, "cli dry-run output")
+  for (script in scripts) {
+    args <- c("--vanilla", script, "--classification-run", labels, "--roster", roster_path,
+              "--output-root", output, "--session-id", session_id, "--dry-run")
+    response <- system2(file.path(R.home("bin"), "Rscript"), shQuote(args), stdout = TRUE, stderr = TRUE)
+    stopifnot(is.null(attr(response, "status")), any(grepl(session_id, response, fixed = TRUE)), !file.exists(output))
+  }
+  plot_script <- file.path(run_dir, "scripts", "src", "Rcode", "plot_context_switch_choice_comparison.R")
+  response <- system2(file.path(R.home("bin"), "Rscript"), shQuote(c("--vanilla", plot_script, "--run-dir", run_dir)),
+                      stdout = TRUE, stderr = TRUE)
+  stopifnot(is.null(attr(response, "status")), file.exists(file.path(run_dir, "figures", "choice_comparison_cohort.png")))
+  invisible(NULL)
+}
+
+# Args: module and scratch path. Returns NULL after saving an estimable paired
+# persistence result and a constant nonzero accuracy contrast with valid ranks.
+test_choice_v2_cohort_summary <- function(module, path) {
+  roster <- data.frame(mouse = rep(c("CT990", "CT991"), each = 2L),
+                       session = paste0(rep(c("CT990", "CT991"), each = 2L), "_2026-06-", 10:13, "_101100"))
+  roster$input_csv <- file.path(path, paste0(roster$session, "_block_performance.csv"))
+  roster_path <- file.path(path, "paired_session_paths.csv")
+  utils::write.csv(roster, roster_path, row.names = FALSE)
+  roster_sha <- module$tts_cv_sha256(path, basename(roster_path))[[1L]]
+  labels <- write_choice_classifier_fixture(module, file.path(path, "paired fixture labels"), roster,
+                                             rep(c("criterion-met", "criterion-unmet"), 2L), roster_sha)
+  stays <- rbind(c(8, 6, 4, 2, 0), c(5, 3, 2, 1, 0), c(9, 8, 7, 6, 0), c(3, 2, 1, 1, 0))
+  for (index in seq_len(nrow(roster))) {
+    stem <- sub("_block_performance.csv$", "", roster$input_csv[index])
+    persistence <- data.frame(switch_group = rep(c("combined", "L_to_R"), each = 5L),
+                              choice_trial_after_switch = 1:5, n_stay = rep(stays[index, ], 2L),
+                              n_blocks = rep(c(10, stays[index, 1:4]), 2L))
+    per_side <- if (index %% 2L) 3L else 2L
+    accuracy <- data.frame(correct_group = rep(c("combined", "left", "right"), each = 5L),
+                           choice_trial_after_first_correct = 0:4,
+                           n_correct = c(8L, rep(2L * per_side, 4L), rep(c(4L, rep(per_side, 4L)), 2L)),
+                           n_blocks = rep(c(8L, 4L, 4L), each = 5L))
+    utils::write.csv(persistence, paste0(stem, "_switch_persistence_summary.csv"), row.names = FALSE)
+    utils::write.csv(accuracy, paste0(stem, "_post_first_correct_accuracy_summary.csv"), row.names = FALSE)
+  }
+  directory <- module$run_context_switch_choice_comparison(labels, roster_path, file.path(path, "paired fixture run"))
+  inference <- check_choice_v2_publication(module, directory)
+  average <- inference[inference$contrast == "average", ]
+  persistence <- average[average$outcome == "switch_persistence", ]
+  accuracy <- average[average$outcome == "post_first_correct_accuracy", ]
+  stopifnot(all(average$n_paired == 2L), is.finite(persistence$p_t_holm), is.finite(persistence$ci_lower_pp),
+            accuracy$mean_pp == 25, is.na(accuracy$p_t_holm), accuracy$p_wilcoxon_raw == 0.5)
+  summary <- paste(readLines(file.path(directory, "SUMMARY.md")), collapse = " ")
+  stopifnot(grepl("percentage points", summary, fixed = TRUE), grepl("95%", summary, fixed = TRUE),
+            grepl("previous.side|persistence", summary, ignore.case = TRUE), grepl("correct choice|accuracy", summary, ignore.case = TRUE),
+            grepl("25\\.00", summary), grepl("unavailable|not estimable", summary, ignore.case = TRUE))
+  invisible(NULL)
+}
+
 # Inputs: module and a writable absolute directory. Returns NULL after
 # validating scope, reuse, source invalidation and lossless published tables.
 test_choice_comparison_runner <- function(module, path) {
@@ -65,8 +204,11 @@ test_choice_comparison_runner <- function(module, path) {
               "inference.csv", "mouse_differences.csv", "metadata.rds", "run.log", "SUMMARY.md", "complete.rds")
   stopifnot(all(file.exists(file.path(pilot, tables))), identical(pilot, run(pilot_labels, roster_path, output, session_id = id)),
             identical(readRDS(file.path(pilot, "mouse_estimates.rds")), readRDS(file.path(from_cohort, "mouse_estimates.rds"))))
-  inference <- utils::read.csv(file.path(pilot, "inference.csv"))
-  stopifnot(nrow(inference) == 10L, all(inference$n_paired == 0L), all(is.na(inference$p_holm)))
+  inference <- check_choice_v2_publication(module, pilot)
+  stopifnot(nrow(inference) == 10L, all(inference$n_paired == 0L), all(is.na(inference$p_holm)),
+            all(is.na(inference$p_t_raw) & is.na(inference$p_wilcoxon_raw)))
+  test_choice_v2_runner_cli(module, path, pilot_labels, roster_path, id, pilot)
+  test_choice_v2_cache_migration(module, path, pilot_labels, roster_path, id)
 
   swapped <- run(swapped_labels, roster_path, output, session_id = id)
   stopifnot(identical(readRDS(file.path(pilot, "choice_counts.rds")), readRDS(file.path(swapped, "choice_counts.rds"))))
@@ -84,6 +226,7 @@ test_choice_comparison_runner <- function(module, path) {
   stopifnot(!identical(repaired, updated))
   cat("changed", file = roster_path, append = TRUE)
   expect_choice_runner_error(run(pilot_labels, roster_path, output, session_id = id), "roster")
+  test_choice_v2_cohort_summary(module, path)
 }
 
 implementation <- "src/Rcode/run_context_switch_choice_comparison.R"

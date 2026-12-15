@@ -10,10 +10,11 @@ get_context_switch_choice_report_root <- function() {
 }
 
 # Build a two-mouse synthetic B2 result with unequal group support.
-# Input: none. Returns named list of mouse estimates, cohort estimates and paired
+# Input: inference_ready logical(1) adds support at all four tested positions.
+# Returns named list of mouse estimates, cohort estimates and paired
 # mouse estimates; means/SDs are proportions, paired differences are percentage
 # points, and positions are dimensionless choice indices.
-make_context_switch_choice_report_fixture <- function() {
+make_context_switch_choice_report_fixture <- function(inference_ready = FALSE) {
   mice <- c("mouse_A", "mouse_B")
   labels <- c("criterion-met", "criterion-unmet")
   outcomes <- c("switch_persistence", "post_first_correct_accuracy")
@@ -31,6 +32,11 @@ make_context_switch_choice_report_fixture <- function() {
         mouse_A = list(`criterion-met` = c(1, .90, .75, .70, .60), `criterion-unmet` = c(1, .80, .60, .50, NA_real_)),
         mouse_B = list(`criterion-met` = c(1, .85, .70, .65, .55), `criterion-unmet` = c(1, .75, .55, .45, NA_real_))))
   )
+  if (inference_ready) {
+    measure_values$switch_persistence$choice_probability$mouse_B$`criterion-unmet`[4L] <- .25
+    accuracy <- list(`criterion-met` = c(1, .875, .75, .625, .75), `criterion-unmet` = c(1, .625, .5, .375, .5))
+    measure_values$post_first_correct_accuracy$choice_probability <- list(mouse_A = accuracy, mouse_B = accuracy)
+  }
   rows <- list()
   for (mouse in mice) for (label in labels) for (outcome in outcomes) {
     measures <- names(measure_values[[outcome]])
@@ -39,7 +45,7 @@ make_context_switch_choice_report_fixture <- function() {
       value_index <- match(position, positions[[outcome]])
       mean_value <- values[value_index]
       n_sessions <- if (mouse == "mouse_A") 2L else 1L
-      if (outcome == "switch_persistence" && measure == "choice_probability" &&
+      if (!inference_ready && outcome == "switch_persistence" && measure == "choice_probability" &&
           label == "criterion-unmet" && position == 4L) n_sessions <- if (mouse == "mouse_A") 1L else 0L
       if (!is.finite(mean_value)) n_sessions <- 0L
       blocks <- if (is.finite(mean_value)) 10L * n_sessions else 0L
@@ -60,7 +66,7 @@ make_context_switch_choice_report_fixture <- function() {
   # separate choice with neither mouse paired. Retention keeps both mice.
   for (indices in split(seq_len(nrow(mouse_estimates)), interaction(mouse_estimates[keys], drop = TRUE, lex.order = TRUE))) {
     cell <- mouse_estimates[indices, , drop = FALSE]
-    if (cell$position[1L] == 4L && cell$measure[1L] == "choice_probability") {
+    if (!inference_ready && cell$position[1L] == 4L && cell$measure[1L] == "choice_probability") {
       cell <- if (cell$outcome[1L] == "switch_persistence") cell[cell$mouse == "mouse_A", ] else cell[FALSE, ]
     }
     values <- cell$mean[is.finite(cell$mean)]
@@ -104,6 +110,78 @@ write_context_switch_choice_report_fixture <- function(root, fixture) {
   saveRDS(metadata, file.path(run_dir, "metadata.rds"))
   saveRDS(list(fixture = TRUE), file.path(run_dir, "complete.rds"))
   normalizePath(run_dir, mustWork = TRUE)
+}
+
+# Args: runner environment, a test-owned legacy-shaped run path and scope type.
+# Returns the actual inference data.frame from canonical mouse estimates and
+# marks this fixture as a v2 run with verified report-input digests.
+write_context_switch_choice_v2_report <- function(module, run_dir, scope_type) {
+  estimates_path <- file.path(run_dir, "mouse_estimates.rds")
+  inference <- module$infer_context_switch_choices(estimates_path)$inference
+  utils::write.csv(inference, file.path(run_dir, "inference.csv"), row.names = FALSE, na = "")
+  metadata <- readRDS(file.path(run_dir, "metadata.rds"))
+  metadata$version <- "context_switch_choice_comparison_v2"
+  metadata$scope <- list(type = scope_type)
+  metadata$r_version <- R.version.string
+  metadata$cache_key <- list(version = metadata$version, r_version = metadata$r_version, scope = metadata$scope)
+  saveRDS(metadata, file.path(run_dir, "metadata.rds"))
+  paths <- c("metadata.rds", "mouse_estimates.rds", "cohort_estimates.csv", "paired_mouse_estimates.csv", "inference.csv")
+  saveRDS(list(cache_key = metadata$cache_key, output_sha256 = module$tts_cv_sha256(run_dir, paths)),
+          file.path(run_dir, "complete.rds"))
+  inference
+}
+
+# Args: completed synthetic v2 report directory. Returns NULL once appending
+# bytes to its inference CSV causes the report entry point to reject it.
+expect_choice_report_inference_hash_error <- function(run_dir) {
+  cat("\n", file = file.path(run_dir, "inference.csv"), append = TRUE)
+  failure <- tryCatch(plot_context_switch_choice_comparison(run_dir), error = identity)
+  stopifnot(inherits(failure, "error"), grepl("changed|hash|digest|integrity", conditionMessage(failure), ignore.case = TRUE))
+  invisible(NULL)
+}
+
+# Args: runner module and scratch directory. Returns NULL. Captures the caption
+# actually sent to the cohort PNG for a two-mouse primary v2 report.
+test_context_switch_choice_v2_caption <- function(module, scratch) {
+  fixture <- make_context_switch_choice_report_fixture(inference_ready = TRUE)
+  run_dir <- write_context_switch_choice_report_fixture(file.path(scratch, "v2 with pairing"), fixture)
+  inference <- write_context_switch_choice_v2_report(module, run_dir, "cohort")
+  average <- inference[inference$contrast == "average", ]
+  persistence <- average[average$outcome == "switch_persistence", ]
+  accuracy <- average[average$outcome == "post_first_correct_accuracy", ]
+  stopifnot(all(average$n_paired == 2L), is.finite(persistence$p_t_holm),
+            accuracy$mean_pp == 25, is.na(accuracy$p_t_holm), accuracy$p_wilcoxon_raw == 0.5)
+
+  metadata <- readRDS(file.path(run_dir, "metadata.rds"))
+  expected <- choice_cohort_caption(metadata, inference)
+  stopifnot(grepl("paired t", expected, ignore.case = TRUE), grepl("Holm", expected, ignore.case = TRUE),
+            grepl("percentage points", expected, fixed = TRUE),
+            grepl("2 paired mice|n = 2|n=2", expected, ignore.case = TRUE),
+            grepl("previous.side|persistence", expected, ignore.case = TRUE),
+            grepl("accuracy|correct choice", expected, ignore.case = TRUE),
+            grepl("25\\.00", expected), grepl("unavailable|not estimable", expected, ignore.case = TRUE),
+            grepl(format.pval(persistence$p_t_holm, digits = 3), expected, fixed = TRUE))
+  legacy <- metadata
+  legacy$version <- "context_switch_choice_comparison_v1"
+  alternate <- metadata
+  alternate$rule_id <- "fitted_modified"
+  pilot <- metadata
+  pilot$scope$type <- "session"
+  stopifnot(!any(grepl("paired t|Holm", c(choice_cohort_caption(legacy, inference),
+                                         choice_cohort_caption(alternate, inference),
+                                         choice_cohort_caption(pilot, inference)), ignore.case = TRUE)))
+
+  original_layout <- write_choice_layout_png
+  on.exit(assign("write_choice_layout_png", original_layout, envir = .GlobalEnv))
+  caption_rendered <- NULL
+  assign("write_choice_layout_png", function(persistence, retention, accuracy, caption, path) {
+    if (basename(path) == "choice_comparison_cohort.png") caption_rendered <<- caption
+    original_layout(persistence, retention, accuracy, caption, path)
+  }, envir = .GlobalEnv)
+  report <- plot_context_switch_choice_comparison(run_dir)
+  stopifnot(file.exists(file.path(report, "choice_comparison_cohort.png")), identical(caption_rendered, expected))
+  expect_choice_report_inference_hash_error(run_dir)
+  invisible(NULL)
 }
 
 # Verify cohort plot values, ribbon support, probability anchor and retention layout.
@@ -155,6 +233,8 @@ test_context_switch_choice_saved_report <- function() {
   plot_script <- file.path(root, "plot_context_switch_choice_comparison.R")
   stopifnot(file.exists(plot_script))
   source(plot_script, local = .GlobalEnv)
+  module <- new.env(parent = globalenv())
+  source(file.path(root, "run_context_switch_choice_comparison.R"), local = module)
   scratch_root <- file.path(dirname(dirname(root)), "data", "context_switch_choice_report_test")
   dir.create(scratch_root, recursive = TRUE, showWarnings = FALSE)
   scratch <- tempfile("fixture_", tmpdir = scratch_root)
@@ -217,9 +297,15 @@ test_context_switch_choice_saved_report <- function() {
   pilot$cohort_estimates$mice <- ""
   pilot$paired_mouse_estimates <- pilot$paired_mouse_estimates[FALSE, ]
   pilot_dir <- write_context_switch_choice_report_fixture(pilot_root, pilot)
+  pilot_inference <- write_context_switch_choice_v2_report(module, pilot_dir, "session")
+  stopifnot(all(pilot_inference$n_paired == 0L), all(is.na(pilot_inference$p_t_holm)),
+            !grepl("paired t|Holm", choice_cohort_caption(readRDS(file.path(pilot_dir, "metadata.rds")), pilot_inference),
+                   ignore.case = TRUE))
   pilot_report <- plot_context_switch_choice_comparison(pilot_dir)
   stopifnot(all(file.exists(file.path(pilot_report, c("choice_comparison_cohort.png",
     "choice_comparison_mouse_A.png", "paired_mouse_differences.png")))))
+  expect_choice_report_inference_hash_error(pilot_dir)
+  test_context_switch_choice_v2_caption(module, scratch)
   invisible(TRUE)
 }
 
