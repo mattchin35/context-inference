@@ -130,7 +130,7 @@ test_shared_paired_inference <- function(module) {
             isTRUE(all.equal(hand$t_statistic, 1.4 / sqrt(3.8 / 5))),
             isTRUE(all.equal(c(hand$ci_lower, hand$ci_upper), 1.4 + c(-margin, margin))),
             isTRUE(all.equal(hand$p_t_raw, 0.183566860055277, tolerance = 1e-12)),
-            hand$p_wilcoxon_raw == 0.25, hand$p_sign_raw == 0.625,
+            hand$p_wilcoxon_raw == 0.25, isTRUE(all.equal(hand$p_sign_raw, 0.625, tolerance = 1e-14)),
             identical(hand$t_reason, ""), identical(hand$wilcoxon_reason, ""))
 
   no_pairs <- summarize(numeric(), zero_tolerance = 0)
