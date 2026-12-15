@@ -22,6 +22,45 @@ expect_session_order_error <- function(expression, pattern) {
   stopifnot(inherits(failure, "error"), grepl(pattern, conditionMessage(failure), ignore.case = TRUE))
 }
 
+# Input: none. Returns integer session ranks in five mice whose paired median
+# shifts are 9.5, 9.5, 9.5, -2 and 0, with unequal group counts within mice.
+make_session_order_tied_ranks <- function() {
+  lower <- list(c(1L, 2L), 1L, 1:4, c(3L, 5L), c(1L, 3L))
+  higher <- list(c(5L, 11L, 17L), c(10L, 11L), 12L, 2L, 2L)
+  mice <- vector("list", length(lower))
+  for (index in seq_along(mice)) {
+    order <- c(lower[[index]], higher[[index]])
+    mouse <- paste0("CT91", index)
+    dates <- as.Date("2026-04-01") + order
+    mice[[index]] <- data.frame(mouse = mouse, session = paste(mouse, dates, "120000", sep = "_"),
+                               session_order = order, session_date = dates, reason = "",
+                               label = rep(c("criterion-unmet", "criterion-met"), lengths(list(lower[[index]], higher[[index]]))))
+  }
+  do.call(rbind, mice)
+}
+
+# Args: one-row cohort comparison and the original per-mouse shifts (positions).
+# Returns NULL after checking the t-test, exact ranks and family-one corrections.
+check_session_order_paired_inference <- function(cohort, differences) {
+  fields <- c("mean_difference", "sd_difference", "ci_lower", "ci_upper", "d_z", "t_statistic", "t_df",
+              "wilcoxon_v", "n_ranked", "family_size", "p_t_raw", "p_t_holm", "p_t_bonferroni",
+              "p_wilcoxon_raw", "p_wilcoxon_holm", "p_wilcoxon_bonferroni", "t_reason", "wilcoxon_reason")
+  stopifnot(all(fields %in% names(cohort)))
+  t <- stats::t.test(differences, mu = 0, alternative = "two.sided")
+  ranks <- differences[differences != 0]
+  w <- stats::wilcox.test(ranks, mu = 0, alternative = "two.sided", exact = TRUE)
+  stopifnot(cohort$family_size == 1L, cohort$n_ranked == length(ranks), cohort$t_df == length(differences) - 1L,
+            isTRUE(all.equal(cohort$mean_difference, mean(differences))),
+            isTRUE(all.equal(cohort$sd_difference, stats::sd(differences))),
+            isTRUE(all.equal(cohort$d_z, mean(differences) / stats::sd(differences))),
+            isTRUE(all.equal(cohort$t_statistic, unname(t$statistic))),
+            isTRUE(all.equal(c(cohort$ci_lower, cohort$ci_upper), as.numeric(t$conf.int))),
+            all(c(cohort$p_t_raw, cohort$p_t_holm, cohort$p_t_bonferroni) == t$p.value),
+            all(c(cohort$p_wilcoxon_raw, cohort$p_wilcoxon_holm, cohort$p_wilcoxon_bonferroni) == w$p.value),
+            cohort$wilcoxon_v == unname(w$statistic), identical(cohort$t_reason, ""), identical(cohort$wilcoxon_reason, ""))
+  invisible(NULL)
+}
+
 # Args: report module and synthetic session rows. Verifies support, positions,
 # quartiles and mouse-level inference against independent hand calculations.
 test_session_order_summaries <- function(module, sessions) {
@@ -58,6 +97,8 @@ test_session_order_summaries <- function(module, sessions) {
             cohort$n_paired == 3L, cohort$n_positive == 1L, cohort$n_negative == 1L,
             cohort$n_ties == 1L, cohort$n_informative == 2L, cohort$median_difference == 0,
             cohort$q1_difference == -1.25, cohort$q3_difference == 2, cohort$p_value == 1)
+  check_session_order_paired_inference(cohort, c(4, -2.5, 0))
+  stopifnot(cohort$mean_difference == 0.5, cohort$median_difference == 0)
   pooled <- median(sessions$session_order[sessions$label == "criterion-met"]) -
             median(sessions$session_order[sessions$label == "criterion-unmet"])
   stopifnot(pooled == 1, cohort$median_difference != pooled)
@@ -73,6 +114,16 @@ test_session_order_summaries <- function(module, sessions) {
   stopifnot(ties$n_paired == 1L, ties$median_difference == 0, is.na(ties$p_value), ties$reason == "all_ties",
             no_pair$n_paired == 0L, is.na(no_pair$median_difference), is.na(no_pair$p_value),
             no_pair$reason == "no_paired_mice")
+  stopifnot(ties$mean_difference == 0, ties$n_ranked == 0L, no_pair$n_ranked == 0L,
+            all(is.na(c(ties$p_t_holm, ties$p_wilcoxon_holm, no_pair$p_t_holm, no_pair$p_wilcoxon_holm))))
+
+  tied <- module$summarize_session_order(make_session_order_tied_ranks())
+  tied_comparison <- module$compare_session_order(tied$mouse_groups)
+  shifts <- c(9.5, 9.5, 9.5, -2, 0)
+  stopifnot(identical(tied_comparison$mouse_differences$difference, shifts),
+            any(tied_comparison$mouse_differences$n_higher != tied_comparison$mouse_differences$n_lower))
+  check_session_order_paired_inference(tied_comparison$cohort_comparison, shifts)
+  stopifnot(tied_comparison$cohort_comparison$wilcoxon_v == 9, tied_comparison$cohort_comparison$p_wilcoxon_raw == 0.25)
 
   bad_rank <- sessions
   first_mouse <- which(bad_rank$mouse == "CT900")
@@ -81,6 +132,37 @@ test_session_order_summaries <- function(module, sessions) {
   expect_session_order_error(module$summarize_session_order(rbind(sessions, sessions[1L, ])), "key|duplicate")
   bad_rank$session_order[first_mouse[1L]] <- 1.5
   expect_session_order_error(module$summarize_session_order(bad_rank), "rank|order|integer")
+}
+
+# Args: report module, saved v2 tables and writable figure path. Returns NULL.
+# Checks that mean-based inference and median-based geometry remain distinct,
+# including when rendering a v1 table with a historical sign result alone.
+test_session_order_inference_labels <- function(module, tables, scratch) {
+  figure <- module$session_order_difference_plot(tables$mouse_differences, tables$cohort_comparison)
+  text <- paste(unlist(figure$labels), collapse = " ")
+  layers <- ggplot2::ggplot_build(figure)$data
+  stopifnot(grepl("paired t", text, ignore.case = TRUE), grepl("mean", text, ignore.case = TRUE),
+            grepl("Holm", text, ignore.case = TRUE), grepl("median", text, ignore.case = TRUE),
+            layers[[4L]]$x == 0, layers[[3L]]$xmin == -1.25, layers[[3L]]$xmax == 2)
+
+  legacy_fields <- c("n_paired", "n_informative", "n_positive", "n_negative", "n_ties", "median_difference",
+                     "q1_difference", "q3_difference", "p_value", "reason")
+  legacy <- tables
+  legacy$cohort_comparison <- tables$cohort_comparison[legacy_fields]
+  old_figure <- module$session_order_difference_plot(legacy$mouse_differences, legacy$cohort_comparison)
+  text <- paste(unlist(old_figure$labels), collapse = " ")
+  old_summary <- paste(module$session_order_summary_text(legacy, "legacy.R"), collapse = " ")
+  stopifnot(grepl("exact sign.test", text, ignore.case = TRUE), grepl("exact sign test", old_summary, ignore.case = TRUE),
+            !grepl("paired t|Wilcoxon", paste(text, old_summary), ignore.case = TRUE))
+  legacy_dir <- file.path(scratch, "Legacy sign-only report")
+  stopifnot(dir.create(legacy_dir))
+  path <- file.path(legacy_dir, "session_order_summary.rds")
+  saveRDS(legacy, path)
+  before <- tools::md5sum(path)
+  rendered <- module$render_session_order_report(path, legacy_dir)
+  stopifnot(all(file.exists(rendered)), file.exists(file.path(legacy_dir, "session_order_cohort.png")),
+            identical(before, tools::md5sum(path)))
+  invisible(NULL)
 }
 
 # Args: report module, output directory path and synthetic sessions. Creates
@@ -112,8 +194,10 @@ test_saved_session_order_report <- function(module, scratch, script) {
   run <- write_session_order_source(module, file.path(scratch, "Synthetic expanded run"), sessions)
   pilot <- module$plot_tts_session_order(run, mouse = "CT900")
   pilot_tables <- readRDS(file.path(pilot, "session_order_summary.rds"))
+  pilot_summary <- paste(readLines(file.path(pilot, "SUMMARY.md")), collapse = " ")
   stopifnot(identical(list.files(pilot, pattern = "[.]png$"), "session_order_CT900.png"),
             !file.exists(file.path(pilot, "cohort_comparison.csv")),
+            is.null(pilot_tables$cohort_comparison), !grepl("paired t|Wilcoxon|exact sign test", pilot_summary, ignore.case = TRUE),
             identical(pilot_tables$session_points$session_order, c(1L, 3L, 5L, 7L, 19L)),
             identical(pilot_tables$session_points$session_date, as.Date("2026-04-01") + c(1L, 3L, 5L, 7L, 19L)))
   figure <- module$session_order_mouse_plot(pilot_tables$session_points, pilot_tables$mouse_groups,
@@ -126,17 +210,45 @@ test_saved_session_order_report <- function(module, scratch, script) {
   cohort <- module$plot_tts_session_order(run)
   cohort_tables <- readRDS(file.path(cohort, "session_order_summary.rds"))
   comparison <- utils::read.csv(file.path(cohort, "cohort_comparison.csv"))
+  saved_comparison <- cohort_tables$cohort_comparison
+  numeric_fields <- names(saved_comparison)[vapply(saved_comparison, is.numeric, logical(1))]
   stopifnot(identical(cohort_tables$order_limits, pilot_tables$order_limits),
             nrow(cohort_tables$session_points) == nrow(sessions), comparison$p_value == 1,
+            identical(names(comparison), names(saved_comparison)),
+            isTRUE(all.equal(saved_comparison[numeric_fields], comparison[numeric_fields], tolerance = 1e-12)),
             file.exists(file.path(cohort, "mouse_differences.csv")),
             all(file.exists(file.path(cohort, c("session_points.csv", "mouse_groups.csv", "metadata.rds", "complete.rds", "SUMMARY.md", "report.log")))),
             length(list.files(cohort, pattern = "[.]png$")) == 5L,
             file.info(file.path(cohort, "session_order_cohort.png"))$size > 1000L)
   marker <- readRDS(file.path(cohort, "complete.rds"))
-  stopifnot(identical(marker$output_sha256, module$tts_cv_sha256(cohort, names(marker$output_sha256))))
+  metadata <- readRDS(file.path(cohort, "metadata.rds"))
+  methods <- metadata$inference_methods
+  shared <- "context_switch_paired_inference.R"
+  archived <- file.path(cohort, "scripts", "plot_tts_session_order.R")
+  summary <- paste(readLines(file.path(cohort, "SUMMARY.md")), collapse = " ")
+  stopifnot(identical(marker$output_sha256, module$tts_cv_sha256(cohort, names(marker$output_sha256))),
+            identical(metadata, marker$metadata), identical(metadata$version, "2"), identical(metadata$r_version, R.version.string),
+            identical(as.integer(metadata$inference_family_size), 1L), metadata$sign_tie_tolerance == 0,
+            metadata$signed_rank_zero_tolerance == 0,
+            identical(methods$primary$p_holm, "p_t_holm"), identical(methods$primary$p_bonferroni, "p_t_bonferroni"),
+            identical(methods$secondary$p_holm, "p_wilcoxon_holm"),
+            identical(methods$secondary$p_bonferroni, "p_wilcoxon_bonferroni"),
+            identical(methods$historical_sign$p_raw, "p_value"),
+            identical(metadata$source_sha256[[shared]], module$tts_cv_sha256(file.path(cohort, "scripts"), shared)[[1L]]),
+            grepl("mean", summary, ignore.case = TRUE), grepl("median", summary, ignore.case = TRUE),
+            grepl("95%", summary, fixed = TRUE), grepl("paired t", summary, ignore.case = TRUE),
+            grepl("Wilcoxon", summary, ignore.case = TRUE), grepl("Holm", summary, ignore.case = TRUE),
+            grepl("Bonferroni", summary, ignore.case = TRUE), grepl("p_value", summary, fixed = TRUE),
+            grepl("(one|single) (planned )?comparison|family size (of )?one|family size (of )?1", summary, ignore.case = TRUE),
+            grepl("raw", summary, ignore.case = TRUE))
+  test_session_order_inference_labels(module, cohort_tables, scratch)
   cli <- system2(file.path(R.home("bin"), "Rscript"),
     c("--vanilla", shQuote(script), "--run-dir", shQuote(run), "--mouse", "CT903"), stdout = TRUE, stderr = TRUE)
   stopifnot(is.null(attr(cli, "status")), length(cli) == 1L, file.exists(file.path(cli, "session_order_CT903.png")))
+  archived_cli <- system2(file.path(R.home("bin"), "Rscript"),
+    c("--vanilla", shQuote(archived), "--run-dir", shQuote(run), "--mouse", "CT903"), stdout = TRUE, stderr = TRUE)
+  stopifnot(is.null(attr(archived_cli, "status")), length(archived_cli) == 1L,
+            file.exists(file.path(archived_cli, "session_order_CT903.png")))
   expect_session_order_error(module$plot_tts_session_order(run, mouse = "CT999"), "unknown|mouse")
   saveRDS(data.frame(), file.path(run, "sessions.rds"))
   expect_session_order_error(module$plot_tts_session_order(run), "checksum|changed|hash")
