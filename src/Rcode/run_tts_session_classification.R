@@ -1,4 +1,4 @@
-# Verify a completed criterion source and write primary session labels.
+# Verify a completed criterion source and write session labels.
 .classification_runner_file <- NULL
 for (.classification_runner_frame in rev(sys.frames())) {
   if (!is.null(.classification_runner_frame$ofile)) {
@@ -18,23 +18,26 @@ source(file.path(.classification_runner_directory, "tts_session_classification.R
 rm(.classification_runner_file, .classification_runner_frame)
 
 # Classify one full session ID from a completed criterion run. Args: source_run
-# and output_root paths, session_id character(1), dry_run/rerun logical scalars.
+# and output_root paths, session_id character(1), dry_run/rerun/expanded logical
+# scalars. Expanded mode adds observed evidence and all seven rules.
 # Returns the verified dry-run plan or an absolute completed output directory.
-run_tts_session_classification <- function(source_run, session_id, output_root, dry_run = FALSE, rerun = FALSE) {
+run_tts_session_classification <- function(source_run, session_id, output_root, dry_run = FALSE, rerun = FALSE,
+                                           expanded = FALSE) {
   classification_ids(session_id, "session_id")
   if (length(session_id) != 1L) stop("Specify one full session_id.", call. = FALSE)
-  run_classification_request(source_run, output_root, session_id, 1L, dry_run, rerun)
+  run_classification_request(source_run, output_root, session_id, 1L, dry_run, rerun, expanded)
 }
 
 # Run a scoped classification with the same verified source and label rules.
 # Args: paths and flags as above, session_id NULL for whole cohort, workers
 # positive integer count or NULL. Returns a verified plan or completed path.
-run_classification_request <- function(source_run, output_root, session_id, workers, dry_run, rerun) {
+run_classification_request <- function(source_run, output_root, session_id, workers, dry_run, rerun, expanded = FALSE) {
   if (!is.logical(dry_run) || length(dry_run) != 1L || is.na(dry_run) ||
-      !is.logical(rerun) || length(rerun) != 1L || is.na(rerun)) {
-    stop("dry_run and rerun must be logical scalars.", call. = FALSE)
+      !is.logical(rerun) || length(rerun) != 1L || is.na(rerun) ||
+      !is.logical(expanded) || length(expanded) != 1L || is.na(expanded)) {
+    stop("dry_run, rerun and expanded must be logical scalars.", call. = FALSE)
   }
-  plan <- plan_classification_request(source_run, output_root, session_id, workers)
+  plan <- plan_classification_request(source_run, output_root, session_id, workers, expanded)
   if (dry_run) return(plan)
   if (!rerun) {
     cached <- find_completed_classification(plan)
@@ -42,7 +45,8 @@ run_classification_request <- function(source_run, output_root, session_id, work
   }
   directory <- new_classification_directory(plan$output_root)
   started <- proc.time()[["elapsed"]]
-  append_tts_cv_log(directory, paste("Started primary classification with", plan$workers, "session workers"),
+  append_tts_cv_log(directory, paste("Started", if (expanded) "expanded" else "primary", "classification with",
+                                     plan$workers, "session workers"),
                     paste("Sessions", paste(plan$scope$sessions$session, collapse = ", ")))
   tryCatch({
     snapshot_tts_cv_sources(directory, plan$cache_key$source_sha256)
@@ -54,15 +58,22 @@ run_classification_request <- function(source_run, output_root, session_id, work
                          mc.preschedule = FALSE, mc.set.seed = FALSE)
     }
     for (index in indices) {
-      if (!is.data.frame(rows[[index]]) || nrow(rows[[index]]) != 1L) {
+      row <- rows[[index]]
+      valid <- if (expanded) {
+        is.list(row) && is.data.frame(row$session) && nrow(row$session) == 1L &&
+          is.data.frame(row$labels) && nrow(row$labels) == nrow(plan$rules)
+      } else is.data.frame(row) && nrow(row) == 1L
+      if (!valid) {
         stop("Could not classify ", plan$roster$session[index], ": ", as.character(rows[[index]]), call. = FALSE)
       }
     }
-    labels <- do.call(rbind, rows)
+    labels <- do.call(rbind, if (expanded) lapply(rows, `[[`, "labels") else rows)
     rownames(labels) <- NULL
-    publish_classification(directory, labels, plan, started)
+    sessions <- if (expanded) do.call(rbind, lapply(rows, `[[`, "session"))
+    if (expanded) rownames(sessions) <- NULL
+    publish_classification(directory, labels, plan, started, sessions)
   }, error = function(failure) {
-    append_tts_cv_log(directory, paste("Primary classification failed", conditionMessage(failure)))
+    append_tts_cv_log(directory, paste("Session classification failed", conditionMessage(failure)))
     stop(failure)
   })
   directory
@@ -117,9 +128,10 @@ read_classification_source <- function(source_run) {
 }
 
 # Select scope after full-roster verification and ranking. Args: source/output
-# paths, session_id NULL or character(1), workers count or NULL. Returns a plan
+# paths, session_id NULL or character(1), workers count or NULL, expanded
+# logical scalar. Returns a plan
 # with selected roster/support, source provenance, rule and exact cache key.
-plan_classification_request <- function(source_run, output_root, session_id, workers) {
+plan_classification_request <- function(source_run, output_root, session_id, workers, expanded = FALSE) {
   source_run <- absolute_tts_cv_path(source_run, must_exist = TRUE)
   output_root <- absolute_tts_cv_path(output_root)
   source <- read_classification_source(source_run)
@@ -131,22 +143,35 @@ plan_classification_request <- function(source_run, output_root, session_id, wor
                 sessions = roster[, c("mouse", "session"), drop = FALSE])
   rownames(scope$sessions) <- NULL
   rule <- tts_primary_session_rule()
+  rules <- if (expanded) tts_expanded_session_rules()
   sources <- c(tts_cv_source_names(), "tts_session_classification.R", "run_tts_session_classification.R",
                "run_tts_session_classification_batch.R")
+  plot_script <- "plot_tts_session_classification.R"
+  if (expanded && file.exists(file.path(.classification_runner_directory, plot_script))) sources <- c(sources, plot_script)
   cache_key <- list(analysis_version = "tts_session_classification_v1", source_run = source_run,
                     source_marker_sha256 = source$marker_sha256, roster_sha256 = source$roster_sha256,
                     source_sha256 = tts_cv_sha256(.classification_runner_directory, sources),
                     rule = rule, scope = scope, r_version = R.version.string)
+  if (expanded) cache_key$expanded_rules <- rules
   list(source_run = source_run, output_root = output_root, roster = roster, support = support,
-       scope = scope, rule = rule, workers = select_tts_cv_workers(length(selected), workers), cache_key = cache_key)
+       scope = scope, rule = rule, expanded = expanded, rules = rules,
+       workers = select_tts_cv_workers(length(selected), workers), cache_key = cache_key)
 }
 
 # Open one criterion numerical RDS and add the previously recorded roster rank.
 # Args: index integer row in the selected plan, plan from above. Returns one
-# label row with original units and dimensionless session_order.
+# primary label row or the expanded list of session/labels, with Date and rank.
 classify_saved_session <- function(index, plan) {
   roster <- plan$roster[index, , drop = FALSE]
-  row <- classify_tts_session(readRDS(roster$result_path), plan$support[index, , drop = FALSE])
+  saved <- readRDS(roster$result_path)
+  support <- plan$support[index, , drop = FALSE]
+  if (isTRUE(plan$expanded)) {
+    expanded <- classify_tts_session_expanded(saved, support)
+    expanded$session$session_date <- expanded$labels$session_date <- roster$session_date
+    expanded$session$session_order <- expanded$labels$session_order <- roster$session_order
+    return(expanded)
+  }
+  row <- classify_tts_session(saved, support)
   row$session_date <- roster$session_date
   row$session_order <- roster$session_order
   row
@@ -173,6 +198,7 @@ new_classification_directory <- function(output_root) {
 # Returns character paths including the canonical labels and code snapshot.
 classification_output_files <- function(plan) {
   c("labels.rds", "labels.csv", "metadata.rds", "run.log", "SUMMARY.md",
+    if (isTRUE(plan$expanded)) c("sessions.rds", "sessions.csv"),
     file.path("scripts", names(plan$cache_key$source_sha256)))
 }
 
@@ -196,52 +222,81 @@ find_completed_classification <- function(plan) {
   NULL
 }
 
-# Save a completed primary review and provenance. Args: directory absolute
-# path, labels data.frame(n_selected,p), plan, started elapsed process seconds.
-# Returns NULL. CSV is for reporting and RDS preserves the numerical precision.
-publish_classification <- function(directory, labels, plan, started) {
+# Save completed label and optional evidence tables, and their provenance.
+# Args: directory absolute path, labels data.frame(n_selected * n_rules,p),
+# plan, started elapsed seconds, sessions evidence data.frame or NULL.
+# Returns NULL. CSV is for reporting and RDS preserves numerical precision.
+publish_classification <- function(directory, labels, plan, started, sessions = NULL) {
   key_columns <- c("mouse", "session")
-  if (!identical(labels[, key_columns], plan$scope$sessions) ||
-      !all(labels$rule_id %in% plan$rule$id) || !all(labels$rule_version %in% plan$rule$version) ||
+  expected <- plan$scope$sessions
+  rule_ids <- if (plan$expanded) plan$rules$rule_id else plan$rule$id
+  versions <- if (plan$expanded) plan$rules$rule_version else plan$rule$version
+  expanded_keys <- expected[rep(seq_len(nrow(expected)), each = length(rule_ids)), , drop = FALSE]
+  rownames(expanded_keys) <- NULL
+  if (!identical(labels[, key_columns], expanded_keys) ||
+      !identical(labels$rule_id, rep(rule_ids, times = nrow(expected))) ||
+      !identical(labels$rule_version, rep(versions, times = nrow(expected))) ||
       !all(labels$label %in% c("criterion-met", "criterion-unmet", "unavailable"))) {
     stop("Classification rows do not match the selected roster and rule keys.", call. = FALSE)
   }
-  save_tts_cv_rds(labels, file.path(directory, "labels.rds"))
-  path <- file.path(directory, "labels.csv")
-  utils::write.csv(labels, path, row.names = FALSE)
-  report_keys <- c(key_columns, "rule_id", "rule_version", "label")
-  reloaded <- read_tts_cv_csv(path, stats::setNames(rep("character", length(report_keys)), report_keys))
-  if (!identical(reloaded[report_keys], labels[report_keys])) stop("Saved label keys did not round-trip.", call. = FALSE)
+  primary <- labels[labels$rule_id == plan$rule$id, , drop = FALSE]
+  if (plan$expanded) {
+    if (!identical(sessions[key_columns], expected) || !identical(sessions$label, primary$label) ||
+        !all(sessions$agreement %in% c("all_met", "all_unmet", "mixed", "unavailable"))) {
+      stop("Expanded evidence does not match the primary labels and selected roster.", call. = FALSE)
+    }
+    write_classification_table(sessions, directory, "sessions", c(key_columns, "label", "agreement"))
+  }
+  write_classification_table(labels, directory, "labels", c(key_columns, "rule_id", "rule_version", "label"))
   elapsed <- proc.time()[["elapsed"]] - started
   metadata <- list(generator = "run_tts_session_classification", source_run = plan$source_run,
                    source_marker_sha256 = plan$cache_key$source_marker_sha256, roster_sha256 = plan$cache_key$roster_sha256,
                    rule_id = plan$rule$id, rule_version = plan$rule$version, scope = plan$scope,
                    cache_key = plan$cache_key, elapsed_seconds = elapsed, completed_at = Sys.time(),
                    units = c(B = "choices per previous rewarded trial", A = "choices", residual_iqr = "choices"))
+  if (plan$expanded) {
+    metadata$expanded <- TRUE
+    metadata$rules <- plan$rules
+    metadata$units <- c(metadata$units, median_tts = "choices", p90_tts = "choices", observed_iqr = "choices",
+                        observed_mad_raw = "choices", pct_tts_gt5 = "percent")
+  }
   save_tts_cv_rds(metadata, file.path(directory, "metadata.rds"))
   issues <- labels[labels$label == "unavailable" | (!is.na(labels$warnings) & nzchar(labels$warnings)), , drop = FALSE]
   if (nrow(issues)) append_tts_cv_log(directory, paste(issues$session, issues$label, issues$reason, issues$warnings))
   append_tts_cv_log(directory, sprintf("Validated %d labels after %.2f seconds", nrow(labels), elapsed))
-  summary <- c("# Primary session classification", "",
-               "Apply the working fitted rule to additive elastic-net estimates at lambda.min.", "",
+  summary <- c(if (plan$expanded) "# Expanded session classification" else "# Primary session classification", "",
+               "Apply the working fitted rule to additive elastic-net estimates at lambda.min.",
+               if (plan$expanded) "The expanded run includes observed TTS features and six alternative rules.", "",
                sprintf("Across %d sessions, %d met the criterion, %d did not meet it, and %d were unavailable.",
-                       nrow(labels), sum(labels$label == "criterion-met"), sum(labels$label == "criterion-unmet"),
-                       sum(labels$label == "unavailable")), "",
+                       nrow(primary), sum(primary$label == "criterion-met"), sum(primary$label == "criterion-unmet"),
+                       sum(primary$label == "unavailable")), "",
                "The rule uses an absolute slope below 0.5 choices per previous rewarded trial, an equal-side intercept",
                "of at most 4 choices, and an in-sample residual IQR of at most 3 choices.", "",
-               "## Sessions", "", paste0("- ", labels$session))
+               "## Sessions", "", paste0("- ", primary$session))
   writeLines(summary, file.path(directory, "SUMMARY.md"))
   save_tts_cv_rds(list(cache_key = plan$cache_key, output_sha256 = tts_cv_sha256(directory, classification_output_files(plan))),
                   file.path(directory, "complete.rds"))
   invisible(NULL)
 }
 
+# Write canonical numeric evidence and a CSV reporting view, then check its keys.
+# Args: table data.frame(n,p), directory path, filename stem and character keys.
+# Returns invisible NULL or an error if published identities cannot round-trip.
+write_classification_table <- function(table, directory, stem, keys) {
+  save_tts_cv_rds(table, file.path(directory, paste0(stem, ".rds")))
+  path <- file.path(directory, paste0(stem, ".csv"))
+  utils::write.csv(table, path, row.names = FALSE)
+  reloaded <- read_tts_cv_csv(path, stats::setNames(rep("character", length(keys)), keys))
+  if (!identical(reloaded[keys], table[keys])) stop("Saved ", stem, " keys did not round-trip.", call. = FALSE)
+  invisible(NULL)
+}
+
 # Parse entry-point options. Args: character commandArgs(TRUE), batch logical.
 # Returns named options for a verified source, scope, and output directory.
 parse_classification_options <- function(arguments, batch) {
-  flags <- c("--dry-run", "--rerun")
+  flags <- c("--dry-run", "--rerun", "--expanded")
   values <- c("--source-run", "--output-root", if (batch) "--workers" else "--session-id")
-  options <- list(dry_run = FALSE, rerun = FALSE)
+  options <- list(dry_run = FALSE, rerun = FALSE, expanded = FALSE)
   index <- 1L
   while (index <= length(arguments)) {
     argument <- arguments[index]
@@ -266,7 +321,8 @@ parse_classification_options <- function(arguments, batch) {
 # Returns the original result invisibly; displayed counts are dimensionless.
 print_classification_run <- function(result) {
   if (is.list(result)) {
-    cat(sprintf("Primary classification dry run: %d sessions, %d workers\n", nrow(result$roster), result$workers))
+    cat(sprintf("%s classification dry run: %d sessions, %d workers\n",
+                if (result$expanded) "Expanded" else "Primary", nrow(result$roster), result$workers))
     if (nrow(result$roster) == 1L) print(result$roster[c("mouse", "session", "session_order")], row.names = FALSE)
   } else cat(result, "\n", sep = "")
   invisible(result)
@@ -276,7 +332,8 @@ print_classification_run <- function(result) {
 main_tts_session_classification <- function() {
   options <- parse_classification_options(commandArgs(TRUE), batch = FALSE)
   print_classification_run(run_tts_session_classification(options$source_run, options$session_id, options$output_root,
-                                                          dry_run = options$dry_run, rerun = options$rerun))
+                                                          dry_run = options$dry_run, rerun = options$rerun,
+                                                          expanded = options$expanded))
 }
 
 if (sys.nframe() == 0L) main_tts_session_classification()

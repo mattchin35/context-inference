@@ -7,6 +7,98 @@ tts_primary_session_rule <- function() {
   list(id = "fitted_primary", version = "1", abs_slope_lt = 0.5, intercept_le = 4, residual_iqr_le = 3)
 }
 
+# Return the seven versioned rules. Input: none. Returns data.frame(7,p) with
+# slope limits in choices/reward, location limits in choices, and spread limits
+# in choices for IQR or percent of eligible blocks for pct_tts_gt5.
+tts_expanded_session_rules <- function() {
+  primary <- tts_primary_session_rule()
+  data.frame(
+    rule_id = c(primary$id, "fitted_iqr_325", "slow_15", "slow_18", "fitted_modified", "observed_iqr_3", "observed_iqr_325"),
+    rule_version = primary$version,
+    abs_slope_limit = c(rep(primary$abs_slope_lt, 4L), 0.4, rep(primary$abs_slope_lt, 2L)),
+    slope_inclusive = c(FALSE, FALSE, FALSE, FALSE, TRUE, FALSE, FALSE),
+    location_field = c(rep("A", 5L), "median_tts", "median_tts"),
+    location_limit = primary$intercept_le,
+    spread_field = c("residual_iqr", "residual_iqr", "pct_tts_gt5", "pct_tts_gt5",
+                     "residual_iqr", "observed_iqr", "observed_iqr"),
+    spread_limit = c(primary$residual_iqr_le, 3.25, 15, 18, 3.25, 3, 3.25)
+  )
+}
+
+# Compute observed evidence and classify it alongside the saved fitted estimates.
+# Args: criterion result and one support row as in classify_tts_session().
+# Returns list(session, labels), one evidence row and seven rule rows in defined
+# order. Observed statistics and fitted spread are in choices, B in choices per
+# rewarded trial, pct_tts_gt5 in percent. Label flags describe each rule's own
+# components; intercept_pass and iqr_pass alias location_pass and spread_pass.
+classify_tts_session_expanded <- function(result, support) {
+  primary <- classify_tts_session(result, support)
+  session <- cbind(primary, observed_session_tts(result$blocks$tts))
+  rules <- tts_expanded_session_rules()
+  labels <- session[rep(1L, nrow(rules)), , drop = FALSE]
+  rownames(labels) <- NULL
+  labels$rule_id <- rules$rule_id
+  labels$rule_version <- rules$rule_version
+  labels$failure_combination <- rep(NA_character_, nrow(rules))
+  labels$location_pass <- labels$spread_pass <- rep(NA, nrow(rules))
+
+  for (index in seq_len(nrow(rules))) {
+    rule <- rules[index, , drop = FALSE]
+    slope <- if (rule$slope_inclusive) abs(session$B) <= rule$abs_slope_limit else abs(session$B) < rule$abs_slope_limit
+    location <- session[[rule$location_field]] <= rule$location_limit
+    spread <- session[[rule$spread_field]] <= rule$spread_limit
+    if (rule$spread_field == "pct_tts_gt5") {
+      spread <- if (session$n_eligible > 0L) 100 * session$n_tts_gt5 <= rule$spread_limit * session$n_eligible else NA
+    }
+    flags <- c(slope = slope, intercept = location, spread = spread)
+    labels$slope_pass[index] <- slope
+    labels$location_pass[index] <- labels$intercept_pass[index] <- location
+    labels$spread_pass[index] <- labels$iqr_pass[index] <- spread
+    if (session$fit_status != "ok") {
+      labels$label[index] <- "unavailable"
+      labels$reason[index] <- primary$reason
+    } else if (anyNA(flags)) {
+      labels$label[index] <- "unavailable"
+      required <- c("B", rule$location_field, rule$spread_field)
+      labels$reason[index] <- paste("Missing estimate", paste(required[is.na(flags)], collapse = ", "))
+    } else {
+      labels$label[index] <- if (all(flags)) "criterion-met" else "criterion-unmet"
+      labels$reason[index] <- ""
+      if (!all(flags)) labels$failure_combination[index] <- paste(names(flags)[!flags], collapse = "+")
+    }
+  }
+
+  # Keep the primary label and availability wording shared with primary-only runs.
+  labels$label[1L] <- primary$label
+  labels$reason[1L] <- primary$reason
+  session$label <- labels$label[1L]
+  inspection_ids <- c("fitted_primary", "fitted_iqr_325", "slow_15", "slow_18")
+  inspected <- labels$label[match(inspection_ids, labels$rule_id)]
+  session$agreement <- if (anyNA(inspected) || any(inspected == "unavailable")) {
+    "unavailable"
+  } else if (all(inspected == "criterion-met")) {
+    "all_met"
+  } else if (all(inspected == "criterion-unmet")) {
+    "all_unmet"
+  } else "mixed"
+  list(session = session, labels = labels)
+}
+
+# Summarize observed eligible-block TTS once across both sides. Args: numeric
+# vector in choices. Returns one row with type-7 summaries and raw MAD in
+# choices, integer slow count and percent over the original eligible blocks.
+observed_session_tts <- function(tts) {
+  if (!length(tts)) {
+    return(data.frame(median_tts = NA_real_, p90_tts = NA_real_, observed_iqr = NA_real_, observed_mad_raw = NA_real_,
+                      n_tts_gt5 = 0L, pct_tts_gt5 = NA_real_))
+  }
+  quantiles <- stats::quantile(tts, c(0.25, 0.5, 0.75, 0.9), names = FALSE, type = 7L)
+  n_slow <- sum(tts > 5)
+  data.frame(median_tts = quantiles[2L], p90_tts = quantiles[4L], observed_iqr = quantiles[3L] - quantiles[1L],
+             observed_mad_raw = stats::median(abs(tts - quantiles[2L])), n_tts_gt5 = n_slow,
+             pct_tts_gt5 = 100 * n_slow / length(tts))
+}
+
 # Evaluate the primary rule using the saved numerical estimates in a session RDS.
 # Args: result list(blocks, features, predictions, meta) from the criterion
 # runner, and support one-row data.frame with mouse/session and original,

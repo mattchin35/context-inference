@@ -17,9 +17,11 @@ rm(.classification_batch_file, .classification_batch_frame)
 
 # Classify all verified saved criterion sessions. Args:
 # source_run/output_root character paths, workers count or NULL, logical
-# dry_run/rerun flags. Returns the verified plan or completed directory path.
-run_tts_session_classification_batch <- function(source_run, output_root, workers = NULL, dry_run = FALSE, rerun = FALSE) {
-  run_classification_request(source_run, output_root, session_id = NULL, workers = workers, dry_run = dry_run, rerun = rerun)
+# dry_run/rerun/expanded flags. Returns the verified plan or completed path.
+run_tts_session_classification_batch <- function(source_run, output_root, workers = NULL, dry_run = FALSE,
+                                                 rerun = FALSE, expanded = FALSE) {
+  run_classification_request(source_run, output_root, session_id = NULL, workers = workers, dry_run = dry_run,
+                             rerun = rerun, expanded = expanded)
 }
 
 # Whole-roster CLI. Input: commandArgs(TRUE). Returns plan/path invisibly.
@@ -28,7 +30,7 @@ main_tts_session_classification_batch <- function() {
   print_classification_run(run_tts_session_classification_batch(
     options$source_run, options$output_root,
     workers = if (!is.null(options$workers)) suppressWarnings(as.numeric(options$workers)),
-    dry_run = options$dry_run, rerun = options$rerun))
+    dry_run = options$dry_run, rerun = options$rerun, expanded = options$expanded))
 }
 
 if (sys.nframe() == 0L) main_tts_session_classification_batch()
