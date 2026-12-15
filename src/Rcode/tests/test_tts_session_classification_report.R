@@ -15,6 +15,8 @@ make_classification_report_fixture <- function() {
     n_eligible = c(10L, 0L, 10L, 10L, 10L), n_tts_gt5 = c(0L, 0L, 1L, 1L, 2L),
     pct_tts_gt5 = c(0, NA, 10, 10, 20), n_invalid_tts = c(0L, 2L, 0L, 0L, 1L),
     n_original = c(10L, 2L, 10L, 10L, 11L), n_excluded = c(0L, 2L, 0L, 0L, 1L),
+    right_n_blocks = c(5L, NA, 4L, 7L, 5L), right_n_distinct_nrew = c(3L, NA, 2L, 5L, 2L),
+    right_intercept_extrapolated = c(FALSE, NA, FALSE, TRUE, TRUE),
     label = c("criterion-met", "unavailable", "criterion-unmet", "criterion-met", "criterion-unmet"),
     agreement = c("all_met", "unavailable", "all_unmet", "all_met", "all_unmet"))
   rules <- c("fitted_primary", "fitted_iqr_325", "slow_15", "slow_18", "fitted_modified",
@@ -23,7 +25,7 @@ make_classification_report_fixture <- function() {
     data <- transform(sessions[c("mouse", "session", "label")], rule_id = rule, rule_version = "1",
       slope_pass = c(TRUE, NA, FALSE, TRUE, TRUE), intercept_pass = c(TRUE, NA, TRUE, TRUE, FALSE),
       iqr_pass = c(TRUE, NA, TRUE, TRUE, FALSE), spread_pass = c(TRUE, NA, TRUE, TRUE, FALSE),
-      failure_combination = c(NA, NA, "slope", NA, "intercept+spread"), reason = c("", "no_eligible", "", ""))
+      failure_combination = c(NA, NA, "slope", NA, "intercept+spread"), reason = c("", "no_eligible", "", "", ""))
     if (rule == "observed_iqr_3") {
       data$label[5L] <- "criterion-met"
       data$intercept_pass[5L] <- data$iqr_pass[5L] <- data$spread_pass[5L] <- TRUE
@@ -91,6 +93,14 @@ check_classification_report <- function(report) {
   disagreements <- subset(table_from("rule_disagreements"), rule_id == "observed_iqr_3" & mouse == "CT901")
   stopifnot(nrow(disagreements) == 1L, disagreements$A == 5, disagreements$median_tts == 3,
             disagreements$residual_iqr == 3.25, disagreements$observed_iqr == 3)
+  support <- table_from("support_summary")
+  stopifnot(subset(support, scope == "cohort" & label == "unavailable")$n_invalid_tts == 2L)
+  met_support <- subset(support, scope == "mouse" & mouse == "CT900" & label == "criterion-met")
+  stopifnot(met_support$n_eligible == 20L, met_support$right_n_blocks == 12L,
+            met_support$median_right_n_distinct_nrew == 4, met_support$n_right_intercept_extrapolated == 1L)
+  relationships <- table_from("relationships_source")
+  median_pair <- subset(relationships, x == "A" & y == "median_tts" & mouse == "CT901")
+  stopifnot(nrow(median_pair) == 1L, median_pair$matched, median_pair$x_value == 5, median_pair$y_value == 3)
   expected_plots <- c("training_history_CT900.png", "training_history_CT901.png", "session_features.png",
     "fitted_relationships.png", "fitted_observed.png", "failure_combinations.png")
   stopifnot(all(file.info(file.path(report, expected_plots))$size > 1000L),
