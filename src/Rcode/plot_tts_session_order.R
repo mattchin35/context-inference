@@ -13,6 +13,7 @@ if (is.null(.session_order_file)) {
 }
 .session_order_file <- normalizePath(.session_order_file, mustWork = TRUE)
 source(file.path(dirname(.session_order_file), "plot_tts_session_classification.R"), local = TRUE)
+source(file.path(dirname(.session_order_file), "context_switch_paired_inference.R"), local = TRUE)
 rm(.session_order_frame)
 
 # Input: none. Returns the two displayed group names in left-to-right order.
@@ -65,7 +66,8 @@ summarize_session_order <- function(sessions) {
 
 # Input: mouse-by-label group counts and medians from summarize_session_order.
 # Returns one row per mouse with higher-minus-lower median order, and a cohort
-# row with median and quartiles in recorded positions, sign counts and p-value.
+# row with effects in recorded positions, dimensionless paired statistics,
+# historical sign p, and t and exact signed-rank results for one comparison.
 compare_session_order <- function(mouse_groups) {
   classification_columns(mouse_groups, c("mouse", "label", "n_sessions", "median_order"), "session order summaries")
   if (anyDuplicated(mouse_groups[c("mouse", "label")])) stop("Duplicate mouse-group order summary.")
@@ -80,14 +82,20 @@ compare_session_order <- function(mouse_groups) {
     median_lower = lower$median_order, median_higher = higher$median_order, difference = shifts, paired = paired)
   values <- shifts[paired]
   quantiles <- stats::quantile(values, c(.25, .50, .75), type = 7, names = FALSE)
-  positive <- sum(values > 0)
-  negative <- sum(values < 0)
-  informative <- positive + negative
-  p <- if (informative > 0L) stats::binom.test(positive, informative, p = .5, alternative = "two.sided")$p.value else NA_real_
-  reason <- if (!length(values)) "no_paired_mice" else if (!informative) "all_ties" else ""
-  cohort <- data.frame(n_paired = length(values), n_informative = informative,
-    n_positive = positive, n_negative = negative, n_ties = sum(values == 0), median_difference = quantiles[2L],
-    q1_difference = quantiles[1L], q3_difference = quantiles[3L], p_value = p, reason = reason)
+  inference <- summarize_paired_inference(values, zero_tolerance = 0)
+  reason <- if (!inference$n_paired) "no_paired_mice" else if (!inference$n_effective) "all_ties" else ""
+  # A one-comparison family leaves both adjusted p-values equal to raw.
+  cohort <- data.frame(n_paired = inference$n_paired, n_informative = inference$n_effective,
+    n_positive = inference$n_positive, n_negative = inference$n_negative, n_ties = inference$n_ties,
+    median_difference = quantiles[2L], q1_difference = quantiles[1L], q3_difference = quantiles[3L],
+    p_value = inference$p_sign_raw, reason = reason,
+    mean_difference = inference$mean_difference, sd_difference = inference$sd_difference, ci_lower = inference$ci_lower,
+    ci_upper = inference$ci_upper, d_z = inference$d_z, t_statistic = inference$t_statistic, t_df = inference$t_df,
+    wilcoxon_v = inference$wilcoxon_v, n_ranked = inference$n_ranked, family_size = 1L,
+    p_t_raw = inference$p_t_raw, p_t_holm = inference$p_t_raw, p_t_bonferroni = inference$p_t_raw,
+    p_wilcoxon_raw = inference$p_wilcoxon_raw, p_wilcoxon_holm = inference$p_wilcoxon_raw,
+    p_wilcoxon_bonferroni = inference$p_wilcoxon_raw, t_reason = inference$t_reason,
+    wilcoxon_reason = inference$wilcoxon_reason)
   list(mouse_differences = mouse, cohort_comparison = cohort)
 }
 
@@ -149,9 +157,17 @@ session_order_difference_plot <- function(mouse, cohort) {
   paired$display_mouse <- factor(paired$mouse, levels = c("Cohort median", rev(mouse$mouse)))
   summary <- transform(cohort, display_mouse = factor("Cohort median", levels = levels(paired$display_mouse)))
   summary <- summary[summary$n_paired > 0L, ]
-  p_text <- if (is.finite(cohort$p_value)) paste("Exact sign-test p =", format.pval(cohort$p_value, digits = 3L)) else
-    "Exact sign-test p unavailable"
-  support <- sprintf("%d paired mice, %d with nonzero shifts. %s", cohort$n_paired, cohort$n_informative, p_text)
+  if ("p_t_holm" %in% names(cohort)) {
+    p_text <- if (is.finite(cohort$p_t_holm)) {
+      sprintf("Paired t-test of the mean shift (%+.2f positions). Holm p = %s.", cohort$mean_difference,
+              format.pval(cohort$p_t_holm, digits = 3L))
+    } else "Paired t-test of the mean shift is unavailable."
+    support <- sprintf("%d paired mice. %s", cohort$n_paired, p_text)
+  } else {
+    p_text <- if (is.finite(cohort$p_value)) paste("Exact sign-test p =", format.pval(cohort$p_value, digits = 3L)) else
+      "Exact sign-test p unavailable"
+    support <- sprintf("%d paired mice, %d with nonzero shifts. %s", cohort$n_paired, cohort$n_informative, p_text)
+  }
   ggplot2::ggplot(paired, ggplot2::aes(difference, display_mouse)) +
     ggplot2::geom_vline(xintercept = 0, linetype = "dashed", color = "grey50") +
     ggplot2::geom_point(size = 2.7, color = "#246E9C") +
@@ -203,7 +219,9 @@ session_order_summary_text <- function(tables, scripts) {
                   "The middle 50%% ranged from %g to %g positions."), comparison$n_paired, comparison$median_difference,
             comparison$q1_difference, comparison$q3_difference)
   }
-  p_sentence <- if (!is.null(comparison) && is.finite(comparison$p_value)) {
+  methods <- if ("p_t_holm" %in% names(comparison)) describe_session_order_inference(comparison) else if (
+    !is.null(comparison) && is.finite(comparison$p_value)
+  ) {
     sprintf("The two-sided exact sign test used %d nonzero mouse differences and gave p = %.6g.",
             comparison$n_informative, comparison$p_value)
   }
@@ -211,8 +229,42 @@ session_order_summary_text <- function(tables, scripts) {
     "Compare the timing of sessions classified under fitted_primary version 1 in the available training records.",
     sprintf("The report includes %d recorded sessions across %d mice.", nrow(points), length(unique(points$mouse))),
     sprintf("Higher performance %d, lower performance %d, unavailable %d.", counts[[2L]], counts[[1L]], counts[[3L]]),
-    "Per-mouse medians and interquartile ranges use recorded session order.", paired_sentence, p_sentence,
+    "Per-mouse medians and interquartile ranges use recorded session order.", paired_sentence, methods,
     "", "## Sessions", "", paste0("- ", points$session), "", "## Scripts", "", paste0("- scripts/", scripts))
+}
+
+# Input: one v2 cohort row with mean shifts, SD and interval in recorded
+# positions. Returns Markdown lines separating paired inference and description.
+describe_session_order_inference <- function(comparison) {
+  mean_text <- if (comparison$n_paired > 0L) {
+    sprintf("The mean higher-minus-lower shift across %d paired mice was %+.2f recorded-session positions.",
+            comparison$n_paired, comparison$mean_difference)
+  } else "No mice had both performance groups, so the mean shift is unavailable."
+  primary <- if (is.finite(comparison$p_t_holm)) {
+    sprintf("The two-sided paired t-test of the mean gave Holm p = %.6g with a pointwise 95%% interval from %+.2f to %+.2f recorded-session positions.",
+            comparison$p_t_holm, comparison$ci_lower, comparison$ci_upper)
+  } else paste0("The paired t-test and its pointwise 95% interval are unavailable (", gsub("_", " ", comparison$t_reason), ").")
+  secondary <- if (is.finite(comparison$p_wilcoxon_holm)) {
+    sprintf("The two-sided exact Wilcoxon signed-rank test used %d nonzero differences, with V = %g and Holm p = %.6g.",
+            comparison$n_ranked, comparison$wilcoxon_v, comparison$p_wilcoxon_holm)
+  } else paste0("Exact Wilcoxon signed-rank inference is unavailable (", gsub("_", " ", comparison$wilcoxon_reason), ").")
+  sign <- if (is.finite(comparison$p_value)) {
+    sprintf("The historical two-sided exact sign test used %d nonzero differences and gave p = %.6g in `p_value`.",
+            comparison$n_informative, comparison$p_value)
+  } else "The historical exact sign-test result in `p_value` is unavailable."
+  c("The December 14 review used direction consistency. The primary paired t-test evaluates the mean within-mouse shift.",
+    mean_text, primary, secondary,
+    "The primary adjusted result is `p_t_holm`. The secondary adjusted result is `p_wilcoxon_holm`.",
+    "There is one planned comparison for each method, so the raw, Holm and Bonferroni p-values agree.", sign)
+}
+
+# Input: none. Returns two-sided cohort test names, adjustment and p-column map.
+session_order_inference_methods <- function() {
+  list(primary = list(method = "paired t-test", alternative = "two.sided", adjustment = "holm",
+                      p_raw = "p_t_raw", p_holm = "p_t_holm", p_bonferroni = "p_t_bonferroni"),
+       secondary = list(method = "exact Wilcoxon signed-rank test", alternative = "two.sided",
+                        p_raw = "p_wilcoxon_raw", p_holm = "p_wilcoxon_holm", p_bonferroni = "p_wilcoxon_bonferroni"),
+       historical_sign = list(method = "exact sign test", alternative = "two.sided", p_raw = "p_value"))
 }
 
 # Inputs: completed expanded cohort run directory and optional mouse ID.
@@ -251,14 +303,20 @@ plot_tts_session_order <- function(run_dir, mouse = NULL) {
     }
     render_session_order_report(path, report)
     scripts <- c(tts_cv_source_names(), "run_tts_session_classification.R", "tts_session_classification.R",
-      "plot_tts_session_classification.R", basename(.session_order_file))
+      "plot_tts_session_classification.R", "context_switch_paired_inference.R", basename(.session_order_file))
     hashes <- tts_cv_sha256(dirname(.session_order_file), scripts)
     snapshot_tts_cv_sources(report, hashes)
-    metadata <- list(generator = "plot_tts_session_order", version = "1", source_run = run_dir,
+    metadata <- list(generator = "plot_tts_session_order", version = "2", source_run = run_dir,
       source_marker_sha256 = saved$marker_sha256, source_sha256 = hashes, rule_id = "fitted_primary", rule_version = "1",
       scope = list(type = if (is.null(mouse)) "cohort" else "mouse", sessions = tables$session_points[c("mouse", "session")]),
       units = c(order = "recorded-session position", difference = "recorded-session positions"),
       quantile_type = 7L, r_version = R.version.string, ggplot2_version = as.character(utils::packageVersion("ggplot2")))
+    if (!is.null(tables$cohort_comparison)) {
+      metadata$inference_methods <- session_order_inference_methods()
+      metadata$inference_family_size <- 1L
+      metadata$sign_tie_tolerance <- 0
+      metadata$signed_rank_zero_tolerance <- 0
+    }
     save_tts_cv_rds(metadata, file.path(report, "metadata.rds"))
     writeLines(session_order_summary_text(tables, scripts), file.path(report, "SUMMARY.md"))
     cat(sprintf("Completed in %.2f seconds\n", proc.time()[["elapsed"]] - start), file = log, append = TRUE)
