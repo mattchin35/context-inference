@@ -197,6 +197,8 @@ classification_report_tables <- function(sessions, labels) {
 # with the applicable threshold values and identity-guide flag for each panel.
 classification_relationship_rows <- function(sessions) {
   cutoff <- tts_primary_session_rule()
+  rules <- tts_expanded_session_rules()
+  slow <- rules$spread_limit[match(c("slow_15", "slow_18"), rules$rule_id)]
   pairs <- data.frame(x = c("B", "B", "A", "residual_iqr", "A", "residual_iqr", "residual_mad_raw"),
     y = c("A", "residual_iqr", "residual_iqr", "pct_tts_gt5", "median_tts", "observed_iqr", "observed_mad_raw"),
     title = c("Slope vs. intercept", "Slope vs. residual IQR", "Intercept vs. residual IQR",
@@ -205,8 +207,9 @@ classification_relationship_rows <- function(sessions) {
     x_lower = c(rep(-cutoff$abs_slope_lt, 2L), rep(NA_real_, 5L)),
     x_upper = c(rep(cutoff$abs_slope_lt, 2L), cutoff$intercept_le, cutoff$residual_iqr_le,
                 cutoff$intercept_le, cutoff$residual_iqr_le, NA_real_),
-    y_upper = c(cutoff$intercept_le, cutoff$residual_iqr_le, cutoff$residual_iqr_le, NA_real_,
+    y_upper = c(cutoff$intercept_le, cutoff$residual_iqr_le, cutoff$residual_iqr_le, slow[1L],
                 cutoff$intercept_le, cutoff$residual_iqr_le, NA_real_),
+    y_alternate = c(rep(NA_real_, 3L), slow[2L], rep(NA_real_, 3L)),
     matched = seq_len(7L) > 4L)
   do.call(rbind, lapply(seq_len(nrow(pairs)), function(index) {
     pair <- pairs[index, ]
@@ -325,6 +328,7 @@ classification_relationship_panel <- function(data) {
   x_cuts <- na.omit(c(data$x_lower[1L], data$x_upper[1L]))
   if (length(x_cuts)) plot <- plot + ggplot2::geom_vline(xintercept = x_cuts, linetype = "dashed", color = "grey45")
   if (is.finite(data$y_upper[1L])) plot <- plot + ggplot2::geom_hline(yintercept = data$y_upper[1L], linetype = "dashed", color = "grey45")
+  if (is.finite(data$y_alternate[1L])) plot <- plot + ggplot2::geom_hline(yintercept = data$y_alternate[1L], linetype = "dotted", color = "grey45")
   if (data$matched[1L]) {
     values <- c(data$x_value, data$y_value, x_cuts, data$y_upper[1L])
     bounds <- range(c(0, values[is.finite(values)]))
@@ -373,9 +377,10 @@ plot_tts_session_classification <- function(run_dir) {
       session <- saved$sessions[saved$sessions$mouse == mouse, ]
       exposure <- tables$exposure_source[tables$exposure_source$mouse == mouse, ]
       plots <- classification_training_panels(session, exposure, tables$exposure_cutoffs)
-      caption <- sprintf(paste("%d recorded sessions in this view. Outlined points mark mixed labels across the four original rules.",
+      coverage <- sprintf(ngettext(nrow(session), "%d recorded session in this view.", "%d recorded sessions in this view."), nrow(session))
+      caption <- paste(coverage, "Outlined points mark mixed labels across the four original rules.",
         "Dashed horizontal lines mark primary cutoffs. Dotted vertical lines mark more than one calendar day between recorded sessions.",
-        "Recorded order approximates task exposure."), nrow(session))
+        "Recorded order approximates task exposure.")
       write_classification_grid(plots, file.path(report, paste0("training_history_", mouse, ".png")),
         paste(mouse, "training history"), caption, 1L, c(.64, 1, 1, 1), align = TRUE)
     }
@@ -383,7 +388,8 @@ plot_tts_session_classification <- function(run_dir) {
     pairs <- tables$relationships_source
     relationship_panels <- lapply(split(pairs, factor(pairs$title, levels = unique(pairs$title))), classification_relationship_panel)
     write_classification_grid(relationship_panels[1:4], file.path(report, "fitted_relationships.png"),
-      "Fitted features and slow switches", "Points represent individual sessions. Dashed lines mark primary cutoffs.",
+      "Fitted features and slow switches", paste("Points represent individual sessions. Dashed guides mark primary cutoffs on fitted features.",
+        "The slow-switch panel marks the 15% (dashed) and 18% (dotted) limits."),
       2L, c(1, 1))
     write_classification_grid(relationship_panels[5:7], file.path(report, "fitted_observed.png"),
       "Fitted and observed TTS features", paste("Each panel uses matching axes for fitted and observed values. The diagonal marks equality.",
