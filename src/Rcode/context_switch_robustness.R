@@ -252,6 +252,19 @@ robustness_summary_text <- function(tables, metadata) {
   sensitivity <- with(omitted, sprintf("- %s %s. %+.3f to %+.3f percentage points, with %d to %d paired mice.",
                                        comparison, outcome, original_mean_pp, omitted_mean_pp,
                                        n_paired_original, n_paired_omitted))
+  repeated <- tables$label_stability$sessions
+  designs <- c(five_fold = "Five-fold", ten_fold = "Ten-fold")
+  stability <- vapply(names(designs), function(design) {
+    rows <- repeated[repeated$design == design, ]
+    comparable <- !is.na(rows$n_agree)
+    sprintf("- %s. %d of %d sessions had both labels across valid fits. %d of %d comparable fits agreed with the whole-session label.",
+            designs[[design]], sum(rows$has_both_labels), sum(rows$n_valid > 0L),
+            sum(rows$n_agree[comparable]), sum(rows$n_valid[comparable]))
+  }, character(1))
+  chronological <- tables$label_stability$chronological
+  comparable <- chronological$label %in% choice_labels & chronological$whole_label %in% choice_labels
+  chronological_summary <- sprintf("- Chronological split. %d of %d comparable labels agreed with the whole-session label.",
+    sum(chronological$label[comparable] == chronological$whole_label[comparable]), sum(comparable))
   c("# Descriptive robustness of the context-switch comparisons", "",
     sprintf("Reviewed saved fitted-primary version %s comparisons for %d sessions.", metadata$rule_version,
             nrow(metadata$scope$sessions)),
@@ -266,7 +279,7 @@ robustness_summary_text <- function(tables, metadata) {
             nrow(invalid), sum(invalid$is_last_block), sum(!invalid$is_last_block)),
     "The four-session omission also removes early exposure. The comparison is descriptive.",
     "", paste0("- ", metadata$omitted_sessions), "", sensitivity,
-    "", "## Label stability", "",
+    "", "## Label stability", "", stability, chronological_summary,
     "Agreement and fractions met use available fits. Overlapping fitting sets measure sensitivity to the split.",
     "", "## Script", "", "- scripts/src/Rcode/context_switch_robustness.R")
 }
