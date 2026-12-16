@@ -165,6 +165,13 @@ test_context_switch_heldout_report <- function() {
   source("src/Rcode/plot_context_switch_heldout.R", local = plot_env)
   cohort <- make_heldout_report_fixture(file.path(scratch, "cohort"), module)
   pilot <- make_heldout_report_fixture(file.path(scratch, "pilot"), module, TRUE)
+  split <- readRDS(file.path(cohort, "tables.rds"))$split
+  mouse <- plot_env$heldout_mouse_plot_data(split, "CT990")
+  plot <- plot_env$heldout_mouse_difference_plot(mouse$differences)
+  layers <- ggplot2::ggplot_build(plot)$data
+  support <- Filter(function(layer) "label" %in% names(layer), layers)
+  stopifnot(length(support) == 1L, nrow(support[[1L]]) == 10L,
+            all(support[[1L]]$y == Inf), any(support[[1L]]$label == "3/5"))
   check_heldout_cohort_report(cohort, plot_env$plot_context_switch_heldout)
   check_heldout_pilot_report(pilot, plot_env$plot_context_switch_heldout)
 }
