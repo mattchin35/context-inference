@@ -159,15 +159,45 @@ infer_context_switch_choices <- function(path, rule_id = "fitted_primary", rule_
   paired <- pair_choice_mouse_estimates(mouse)
   paired <- paired[paired$paired, c("mouse", "outcome", "position", "difference_pp")]
   paired$contrast <- paste0(rep("choice_", nrow(paired)), paired$position, recycle0 = TRUE)
-  complete <- split(paired, interaction(paired$mouse, paired$outcome, drop = TRUE))
-  for (entries in complete) {
-    if (all(1:4 %in% entries$position)) {
-      paired <- rbind(paired, transform(entries[1L, ], position = NA_integer_, contrast = "average",
-                                      difference_pp = mean(entries$difference_pp)))
-    }
-  }
+  average <- complete_choice_averages(paired, c("mouse", "outcome"), "difference_pp")
+  paired <- rbind(paired, average[names(paired)])
   paired$rule_id <- rep(rule_id, nrow(paired))
   paired$rule_version <- rep(rule_version, nrow(paired))
+  list(inference = infer_choice_differences(paired, rule_id, rule_version), mouse_differences = paired)
+}
+
+# Inputs: paired choice rows, string vectors identifying their groups, numeric
+# columns to average, and optional semicolon-delimited session ID columns.
+# Returns one position-NA "average" row per group with all four finite paired
+# differences. Units of the averaged values are retained.
+complete_choice_averages <- function(paired, keys, values, session_columns = character()) {
+  supported <- paired[paired$position %in% 1:4 & is.finite(paired$difference_pp), ]
+  groups <- do.call(interaction, c(unname(as.list(supported[keys])), list(drop = TRUE)))
+  fields <- c(keys, "position", "contrast", values, session_columns)
+  averages <- lapply(split(supported, groups), function(rows) {
+    if (nrow(rows) != 4L || !setequal(rows$position, 1:4)) return(NULL)
+    average <- rows[1L, fields, drop = FALSE]
+    average$position <- NA_integer_
+    average$contrast <- "average"
+    average[values] <- lapply(rows[values], mean)
+    average[session_columns] <- lapply(rows[session_columns], combine_choice_session_ids)
+    average
+  })
+  do.call(rbind, c(list(paired[FALSE, fields]), averages))
+}
+
+# Input: character vector of semicolon-delimited session IDs. Returns one
+# sorted, deduplicated ID list in the same format.
+combine_choice_session_ids <- function(ids) {
+  ids <- unlist(strsplit(ids[!is.na(ids) & nzchar(ids)], ";", fixed = TRUE), use.names = FALSE)
+  paste(sort(unique(ids)), collapse = ";")
+}
+
+# Inputs: finite mouse differences (percentage points) with unique mouse,
+# outcome and contrast keys, and character rule ID/version. Returns ten
+# inference rows, with corrections within each outcome and method.
+infer_choice_differences <- function(paired, rule_id, rule_version) {
+  if (anyDuplicated(paired[c("mouse", "outcome", "contrast")])) stop("Duplicate paired mouse contrast keys.")
   results <- lapply(choice_outcomes, function(outcome_name) {
     rows <- lapply(c(paste0("choice_", 1:4), "average"), function(comparison) {
       differences <- paired$difference_pp[paired$outcome == outcome_name & paired$contrast == comparison]
@@ -184,5 +214,5 @@ infer_context_switch_choices <- function(path, rule_id = "fitted_primary", rule_
     result$p_wilcoxon_bonferroni <- adjust_choice_pvalues(result$p_wilcoxon_raw, method = "bonferroni")
     result
   })
-  list(inference = do.call(rbind, results), mouse_differences = paired)
+  do.call(rbind, results)
 }
