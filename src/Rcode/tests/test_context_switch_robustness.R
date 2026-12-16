@@ -304,6 +304,10 @@ test_robustness_runner <- function(module, fixture, script, root) {
     stopifnot(all(c("influence", "membership", "support", "block_audit", "label_stability", "omissions") %in% names(tables)),
               any(tables$support$design == "whole_session"))
     check_robustness_omissions(tables$omissions)
+    summary <- readLines(file.path(report, "SUMMARY.md"))
+    stopifnot(any(grepl("0 of 7 sessions had both labels.*35 of 35", summary)),
+              any(grepl("0 of 7 sessions had both labels.*70 of 70", summary)),
+              any(grepl("Chronological split.*7 of 7", summary)))
   }
   path <- fixture$tables$session_index$result_path[1L]
   original <- readBin(path, "raw", n = file.info(path)$size)
