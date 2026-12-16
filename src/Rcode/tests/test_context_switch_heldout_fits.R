@@ -11,7 +11,7 @@ heldout_fit_fixture <- function(module, n = 60L, session = "CT999_2026-06-09_143
   audit$included <- !audit$is_first_block
   audit$exclusion_reason <- ifelse(audit$included, "", "first_block")
   left <- position %% 2L == 0L
-  nrew <- (3L * position + position %/% 2L) %% 7L
+  nrew <- (2L * position + position %/% 2L) %% 7L
   blocks <- transform(audit[c("mouse", "session", "block_ix", "row_id")],
                       tts = 3 + 0.25 * nrew + 0.8 * left + 0.19 * cos(position),
                       nrew = nrew, side = factor(ifelse(left, "left", "right")))
