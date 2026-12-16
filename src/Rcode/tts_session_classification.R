@@ -7,6 +7,29 @@ tts_primary_session_rule <- function() {
   list(id = "fitted_primary", version = "1", abs_slope_lt = 0.5, intercept_le = 4, residual_iqr_le = 3)
 }
 
+# Inputs: numeric scalars B (choices/reward), A and residual_iqr (choices),
+# and character fit_status and reason. Returns one row with the versioned rule,
+# estimates, logical component flags, label and unavailability reason.
+evaluate_tts_primary_rule <- function(B, A, residual_iqr, fit_status, reason) {
+  rule <- tts_primary_session_rule()
+  estimates <- c(B = B, A = A, residual_iqr = residual_iqr)
+  estimates[!is.finite(estimates)] <- NA_real_
+  passes <- c(slope_pass = abs(estimates[["B"]]) < rule$abs_slope_lt,
+              intercept_pass = estimates[["A"]] <= rule$intercept_le,
+              iqr_pass = estimates[["residual_iqr"]] <= rule$residual_iqr_le)
+  if (fit_status != "ok" || anyNA(passes)) {
+    label <- "unavailable"
+    reason <- if (!is.na(reason) && nzchar(reason)) reason else if (fit_status != "ok") {
+      paste("Saved fit status", fit_status)
+    } else paste("Missing estimate", paste(names(estimates)[is.na(estimates)], collapse = ", "))
+  } else {
+    label <- if (all(passes)) "criterion-met" else "criterion-unmet"
+    reason <- ""
+  }
+  data.frame(rule_id = rule$id, rule_version = rule$version, as.list(estimates), as.list(passes),
+             label = label, reason = reason)
+}
+
 # Return the seven versioned rules. Input: none. Returns data.frame(7,p) with
 # slope limits in choices/reward, location limits in choices, and spread limits
 # in choices for IQR or percent of eligible blocks for pct_tts_gt5.
@@ -141,25 +164,11 @@ classify_tts_session <- function(result, support) {
 
   feature <- select_tts_primary_feature(result$features, support)
   validate_tts_primary_predictions(result$predictions, blocks, feature$status == "ok")
-  rule <- tts_primary_session_rule()
-  estimates <- c(B = feature$average_reward_slope, A = feature$average_intercept, residual_iqr = feature$residual_iqr)
-  estimates[!is.finite(estimates)] <- NA_real_
-  passes <- c(slope_pass = abs(estimates[["B"]]) < rule$abs_slope_lt,
-              intercept_pass = estimates[["A"]] <= rule$intercept_le,
-              iqr_pass = estimates[["residual_iqr"]] <= rule$residual_iqr_le)
-  if (feature$status != "ok" || anyNA(passes)) {
-    label <- "unavailable"
-    reason <- if (!is.na(feature$reason) && nzchar(feature$reason)) feature$reason else if (feature$status != "ok") {
-      paste("Saved fit status", feature$status)
-    } else paste("Missing estimate", paste(names(estimates)[is.na(estimates)], collapse = ", "))
-  } else {
-    label <- if (all(passes)) "criterion-met" else "criterion-unmet"
-    reason <- ""
-  }
+  decision <- evaluate_tts_primary_rule(feature$average_reward_slope, feature$average_intercept,
+                                        feature$residual_iqr, feature$status, feature$reason)
   side_fields <- c("n_blocks", "n_distinct_nrew", "min_nrew", "max_nrew", "n_zero", "intercept_extrapolated")
   side_support <- feature[intersect(c(paste0("right_", side_fields), paste0("left_", side_fields)), names(feature))]
-  output <- cbind(support, rule_id = rule$id, rule_version = rule$version, as.list(estimates), as.list(passes),
-                  label = label, reason = reason, fit_status = feature$status, warnings = feature$warnings,
+  output <- cbind(support, decision, fit_status = feature$status, warnings = feature$warnings,
                   residual_sd = feature$residual_sd, residual_mad_raw = feature$residual_mad_raw, side_support)
   rownames(output) <- NULL
   output
