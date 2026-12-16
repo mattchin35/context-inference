@@ -144,6 +144,7 @@ engagement_report_companion_table <- function(run) {
   }))
   result <- merge(selection_rows[c("label", "selection", "selection_name", "n_sessions", "median_count", "min_count", "max_count")],
                   totals, by = "label", all = TRUE, sort = FALSE)
+  if (run$scope == "session") result <- result[result$n_sessions > 0L, , drop = FALSE]
   result$manual_reward_fraction <- ifelse(result$manual_reward_denominator > 0,
                                             result$n_manual_reward / result$manual_reward_denominator, NA_real_)
   result$label <- factor(result$label, levels = c("criterion-met", "criterion-unmet", "unavailable"))
