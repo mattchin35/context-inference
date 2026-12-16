@@ -32,7 +32,13 @@ make_heldout_report_fixture <- function(root, module, pilot = FALSE) {
   split_labels$rule_version <- "1"
   split_labels$label <- labels$label[match(split_labels$session, labels$session)]
   split_labels$fit_status <- "ok"
-  split_labels$average_reward_slope <- ifelse(split_labels$label == "criterion-met", 1, 0)
+  split_labels$B <- ifelse(split_labels$label == "criterion-met", 0.1, 0.8)
+  split_labels$A <- 3
+  split_labels$residual_iqr <- 2
+  split_labels$n_original <- 24L
+  split_labels$n_shared <- 18L
+  split_labels$n_heldout <- 6L
+  split_labels$n_fit <- 16L
   portions <- data.frame(portion = c("shared", "heldout"))
   split_counts <- merge(merge(counts, plan, by = NULL), portions, by = NULL)
   # Three complete folds have zero differences; two have 20 pp at choices
@@ -48,18 +54,26 @@ make_heldout_report_fixture <- function(root, module, pilot = FALSE) {
   index$result_sha256 <- character(nrow(roster))
   for (i in seq_len(nrow(roster))) {
     session <- roster$session[i]
-    result <- list(blocks = data.frame(block_ix = 1:12, nrew = 1:12, tts = 1:12, side = rep(c("left", "right"), 6)),
-                   block_evidence = data.frame(block_ix = 1:12, in_frozen_audit = TRUE),
-                   assignments = data.frame(block_ix = 1:12, fold = rep(1:5, length.out = 12)),
+    assignments <- merge(data.frame(block_ix = 1:24), plan, by = NULL)
+    assignments$mouse <- roster$mouse[i]
+    assignments$session <- session
+    assignments$row_id <- paste(session, assignments$block_ix, sep = "::")
+    assignments$portion <- ifelse(assignments$block_ix %% 4L == 0L, "heldout", "shared")
+    assignments$fit_eligible <- assignments$portion == "shared" & assignments$block_ix != 1L
+    inner <- assignments[assignments$fit_eligible, c("mouse", "session", "design", "fold", "row_id", "block_ix")]
+    inner$fold_id <- rep(1:10, length.out = nrow(inner))
+    result <- list(blocks = data.frame(block_ix = 1:24, nrew = 1:24, tts = 1:24, side = rep(c("left", "right"), 12)),
+                   block_evidence = data.frame(block_ix = 1:24, in_frozen_audit = TRUE),
+                   assignments = assignments,
                    choice_counts = split_counts[split_counts$session == session, ],
                    split_labels = split_labels[split_labels$session == session, ],
-                   inner_folds = data.frame(block_ix = 1:12, inner_fold = rep(1:3, 4)),
+                   inner_folds = inner,
                    meta = list(scope = list(type = "session", session = session)))
     saveRDS(result, index$result_path[i])
     index$result_sha256[i] <- report_fixture_hash(index$result_path[i])
   }
   tables <- list(reference = reference, split = split, split_labels = split_labels,
-                 session_index = index, choice_counts = counts)
+                 session_index = index, choice_counts = split_counts)
   saveRDS(tables, file.path(root, "tables.rds"))
   saveRDS(list(scope = list(type = if (pilot) "session" else "cohort", sessions = roster),
                rule_id = "fitted_primary", rule_version = "1"), file.path(root, "metadata.rds"))
