@@ -192,23 +192,30 @@ heldout_mouse_plot_data <- function(split, mouse) {
   list(curves = heldout_curve_rows(curves, "five_fold_heldout"), differences = choose_mouse(split$mouse_differences))
 }
 
+# Input is one mouse's saved differences in percentage points. Returns the
+# choice and average panels with their fold support placed above the points.
+heldout_mouse_difference_plot <- function(differences) {
+  differences <- differences[differences$measure == "choice_probability" &
+    differences$contrast %in% c(paste0("choice_", 1:4), "average"), ]
+  differences$choice <- factor(differences$contrast, levels = c(paste0("choice_", 1:4), "average"),
+                               labels = c("1", "2", "3", "4", "Mean"))
+  differences$panel <- ifelse(differences$outcome == "switch_persistence", "Previous-side choice", "Accuracy")
+  differences$support_text <- paste0(differences$n_paired_folds, "/5")
+  ggplot2::ggplot(differences, ggplot2::aes(x = choice, y = difference_pp)) +
+    ggplot2::geom_hline(yintercept = 0, color = "grey55", linetype = "dashed") +
+    ggplot2::geom_point(color = "#2878A5", size = 2.5, na.rm = TRUE) +
+    ggplot2::geom_text(ggplot2::aes(y = Inf, label = support_text), vjust = 1.3, color = "grey35", size = 3) +
+    ggplot2::scale_y_continuous(expand = ggplot2::expansion(mult = c(0.05, 0.16))) +
+    ggplot2::facet_wrap(~ panel) + ggplot2::labs(x = "Choice", y = "Met minus unmet (pp)") +
+    ggplot2::theme_bw(base_size = 12)
+}
+
 # Inputs are one mouse's normalized curve and difference tables and a PNG
 # destination. Draws proportions and paired differences with fold support.
 draw_heldout_mouse <- function(data, mouse, path) {
   panels <- c("persistence", "retention", "accuracy")
   titles <- c("Previous-side choice after a switch", "Blocks still contributing", "Accuracy after the first correct choice")
-  differences <- data$differences[data$differences$measure == "choice_probability" &
-    data$differences$contrast %in% c(paste0("choice_", 1:4), "average"), ]
-  differences$choice <- factor(differences$contrast, levels = c(paste0("choice_", 1:4), "average"),
-                               labels = c("1", "2", "3", "4", "Mean"))
-  differences$panel <- ifelse(differences$outcome == "switch_persistence", "Previous-side choice", "Accuracy")
-  differences$support_text <- paste0(differences$n_paired_folds, "/5")
-  plot <- ggplot2::ggplot(differences, ggplot2::aes(x = choice, y = difference_pp)) +
-    ggplot2::geom_hline(yintercept = 0, color = "grey55", linetype = "dashed") +
-    ggplot2::geom_point(color = "#2878A5", size = 2.5, na.rm = TRUE) +
-    ggplot2::geom_text(ggplot2::aes(y = 0, label = support_text), vjust = -0.65, color = "grey35", size = 3) +
-    ggplot2::facet_wrap(~ panel) + ggplot2::labs(x = "Choice", y = "Met minus unmet (pp)") +
-    ggplot2::theme_bw(base_size = 12)
+  plot <- heldout_mouse_difference_plot(data$differences)
   heldout_draw_png(path, 13, 8, function() {
     grid::grid.text(paste(mouse, "five-fold held-out choices"), y = 0.965,
                     gp = grid::gpar(fontsize = 17, fontface = "bold"))
@@ -221,7 +228,7 @@ draw_heldout_mouse <- function(data, mouse, path) {
     }
     heldout_grid_plot(plot, 2L, 1:3)
     grid::popViewport()
-    grid::grid.text("Numbers above zero show paired folds. The source table gives distinct contributing sessions for both groups.",
+    grid::grid.text("Numbers at the top of each panel show paired folds. The source table gives distinct contributing sessions for both groups.",
                     y = 0.025, gp = grid::gpar(fontsize = 10))
   })
 }
