@@ -1,0 +1,339 @@
+# Run one held-out session and provide the shared I/O for the batch entry point.
+
+.heldout_runner_file <- NULL
+.heldout_runner_frame <- NULL
+for (.heldout_runner_frame in rev(sys.frames())) {
+  if (!is.null(.heldout_runner_frame$ofile)) {
+    .heldout_runner_file <- .heldout_runner_frame$ofile
+    break
+  }
+}
+if (is.null(.heldout_runner_file)) {
+  .heldout_runner_file <- sub("^--file=", "", grep("^--file=", commandArgs(FALSE), value = TRUE)[1L])
+  if (!file.exists(.heldout_runner_file)) .heldout_runner_file <- gsub("~+~", " ", .heldout_runner_file, fixed = TRUE)
+}
+.heldout_runner_dir <- dirname(normalizePath(.heldout_runner_file, mustWork = TRUE))
+.heldout_runner_root <- dirname(dirname(.heldout_runner_dir))
+source(file.path(.heldout_runner_dir, "run_context_switch_choice_comparison.R"), local = TRUE)
+source(file.path(.heldout_runner_dir, "context_switch_heldout_fits.R"), local = TRUE)
+source(file.path(.heldout_runner_dir, "context_switch_heldout_summaries.R"), local = TRUE)
+source(file.path(.heldout_runner_dir, "context_switch_heldout_io.R"), local = TRUE)
+rm(.heldout_runner_file, .heldout_runner_frame)
+
+# Inputs: absolute or project-relative frozen cohort, completed whole-session
+# choice run and output-root paths, one full session ID, and logical flags.
+# Returns an absolute completed review directory, or a read-only plan.
+run_context_switch_heldout <- function(cohort_dir, choice_run, output_root, session_id,
+                                      dry_run = FALSE, rerun = FALSE) {
+  validate_tts_cv_ids(session_id, "session_id")
+  if (length(session_id) != 1L) stop("Supply exactly one full session ID.", call. = FALSE)
+  run_heldout_request(cohort_dir, choice_run, output_root, session_id, 1L, dry_run, rerun)
+}
+
+# Inputs: review paths and flags as above; NULL session_id selects the entire
+# roster, workers is a positive integer-valued scalar or NULL. Returns the
+# absolute review path or a dry-run plan with scoped support and input hashes.
+run_heldout_request <- function(cohort_dir, choice_run, output_root, session_id, workers, dry_run, rerun) {
+  for (flag in list(dry_run, rerun)) {
+    if (!is.logical(flag) || length(flag) != 1L || is.na(flag)) {
+      stop("dry_run and rerun must be logical scalars.", call. = FALSE)
+    }
+  }
+  started <- proc.time()[["elapsed"]]
+  plan <- plan_heldout_request(cohort_dir, choice_run, output_root, session_id, workers)
+  if (dry_run) return(plan)
+  if (!rerun) {
+    completed <- find_heldout_review(plan)
+    if (!is.null(completed)) return(completed)
+  }
+  directory <- create_heldout_directory(plan$output_root)
+  append_tts_cv_log(directory, paste("Started held-out", plan$scope$type, "review with", plan$workers, "workers"),
+                    paste("Frozen cohort", plan$cohort_dir), paste("Whole-session reference", plan$choice_run),
+                    paste("Sessions", paste(plan$roster$session, collapse = ", ")),
+                    paste("Fit parameters", paste(names(plan$fit_settings), unlist(plan$fit_settings), collapse = ", ")))
+  tryCatch({
+    snapshot_heldout_sources(directory, plan$review_key$source_sha256)
+    index <- collect_heldout_sessions(plan, directory, rerun)
+    results <- lapply(index$result_path, readRDS)
+    counts <- bind_heldout_results(results, "choice_counts")
+    labels <- bind_heldout_results(results, "split_labels")
+    tables <- list(reference = plan$reference, split = summarize_heldout_choices(counts, labels, plan$roster),
+                   split_labels = labels, session_index = index, choice_counts = counts)
+    publish_heldout_review(directory, plan, tables, started)
+  }, error = function(failure) {
+    append_tts_cv_log(directory, paste("Held-out review failed", conditionMessage(failure)))
+    stop(failure)
+  })
+  directory
+}
+
+# Inputs: cohort, choice run and output-root filesystem paths, optional full
+# session ID and worker count. Returns the validated planning data, including
+# one job per scoped session and 16 support rows per session. No writes/fits.
+plan_heldout_request <- function(cohort_dir, choice_run, output_root, session_id, workers) {
+  supplied <- cohort_dir
+  cohort_dir <- absolute_tts_cv_path(cohort_dir, must_exist = TRUE)
+  choice_run <- absolute_tts_cv_path(choice_run, must_exist = TRUE)
+  output_root <- absolute_tts_cv_path(output_root)
+  frozen_names <- c("blocks.csv", "audit.csv", "session_paths.csv")
+  frozen_sha256 <- tts_cv_sha256(cohort_dir, frozen_names)
+  historical <- "sac_tts_2026-11-08_195003_cohort" %in% basename(c(path.expand(supplied), cohort_dir))
+  if (historical) verify_tts_cv_historical_pins(frozen_sha256)
+  cohort <- read_tts_cv_cohort(cohort_dir)
+  if (!nrow(cohort$sessions)) stop("The frozen session roster is empty.", call. = FALSE)
+  validate_tts_cv_columns(cohort$sessions, "input_csv", "frozen session roster")
+  validate_tts_cv_ids(cohort$sessions$input_csv, "processed source paths")
+  roster <- cohort$sessions[order(cohort$sessions$mouse, cohort$sessions$session, method = "radix"), ]
+  roster$input_csv <- vapply(roster$input_csv, absolute_tts_cv_path, character(1), USE.NAMES = FALSE)
+  fit_settings <- heldout_fit_settings()
+  roster$seed <- as.integer(fit_settings$seed_base + seq_len(nrow(roster)) - 1L)
+  rownames(roster) <- NULL
+  rule <- tts_primary_session_rule()
+  source <- read_heldout_reference(choice_run, roster, frozen_sha256[["session_paths.csv"]], rule)
+  if (!is.null(session_id)) {
+    if (!session_id %in% roster$session) stop("Unknown full session ID in frozen roster: ", session_id, call. = FALSE)
+    roster <- roster[roster$session == session_id, , drop = FALSE]
+  }
+  rownames(roster) <- NULL
+  owner <- roster[c("mouse", "session")]
+  scope <- list(type = if (is.null(session_id)) "cohort" else "session", sessions = owner)
+  detail <- source$manifest[source$manifest$session %in% roster$session, c("mouse", "session", "outcome", "detail_path")]
+  detail <- detail[order(match(detail$session, roster$session), detail$outcome, method = "radix"), ]
+  rownames(detail) <- NULL
+  detail$detail_sha256 <- unname(heldout_path_hashes(detail$detail_path))
+
+  fit_sources <- unique(file.path("src/Rcode", c("run_context_switch_heldout.R", "context_switch_heldout_io.R",
+    "context_switch_heldout_blocks.R", "context_switch_heldout_fits.R", "tts_criterion.R",
+    "tts_session_classification.R", tts_cv_source_names())))
+  plotter <- "src/Rcode/plot_context_switch_heldout.R"
+  source_names <- c(fit_sources, file.path("src/Rcode", c("run_context_switch_heldout_batch.R",
+    "context_switch_heldout_summaries.R", "context_switch_choice_summaries.R", "context_switch_paired_inference.R",
+    "run_context_switch_choice_comparison.R", "context_switch_choice_counts.R",
+    "plot_context_switch_choice_comparison.R")), if (file.exists(file.path(.heldout_runner_root, plotter))) plotter)
+  source_sha256 <- tts_cv_sha256(.heldout_runner_root, source_names)
+  fit_key <- list(version = "context_switch_heldout_v1", r_version = R.version.string,
+                  glmnet_version = as.character(utils::packageVersion("glmnet")), fit_settings = fit_settings,
+                  rule = rule, frozen_sha256 = frozen_sha256, source_sha256 = source_sha256[fit_sources])
+  review_key <- list(fit = fit_key, scope = scope, seeds = roster[c("mouse", "session", "seed")],
+                     cohort_dir = cohort_dir, choice_run = choice_run, input_sha256 = source$sha256,
+                     detail_manifest = detail, source_sha256 = source_sha256)
+
+  references <- summarize_heldout_reference(source, roster, rule, verify_whole = is.null(session_id))
+  jobs <- lapply(seq_len(nrow(roster)), function(index) {
+    session <- roster[index, ]
+    id <- session$session
+    audit <- cohort$audit[cohort$audit$session == id, ]
+    original <- cohort$blocks[cohort$blocks$session == id, ]
+    blocks <- original[order(original$block_ix), ]
+    rownames(blocks) <- NULL
+    trace <- detail[detail$session == id, ]
+    prepare_heldout_session(session, audit, blocks, trace, references$counts[references$counts$session == id, ],
+                            fit_key, historical)
+  })
+  support <- bind_heldout_results(jobs, "support")
+  input_paths <- c(file.path(cohort_dir, frozen_names), names(source$sha256), detail$detail_path)
+  input_sha256 <- stats::setNames(c(unname(frozen_sha256), unname(source$sha256), detail$detail_sha256), input_paths)
+  plan <- list(scope = scope, roster = roster, cohort_dir = cohort_dir, choice_run = choice_run,
+               output_root = output_root, workers = heldout_worker_count(nrow(roster), workers),
+               fit_settings = fit_settings, reference = references, rule = rule, jobs = jobs,
+               split_support = support, detail_manifest = detail, review_key = review_key,
+               input_sha256 = input_sha256, classification_run = source$classification_run)
+  verify_heldout_inputs(plan)
+  plan
+}
+
+# Input: none. Returns versioned fit parameters and seed origin for provenance
+# and cache identity. Units follow fit_split_label() in the scientific module.
+heldout_fit_settings <- function() {
+  list(version = "heldout_additive_v1", model_formula = "rewards_plus_side", alpha = 0.5,
+       lambda_choice = "lambda.min", minimum_fit_rows = 10L, n_inner_folds = 10L, seed_base = 12345L)
+}
+
+# Inputs: one scoped roster row, audit and frozen TTS block data.frames, two
+# trial manifest rows, that session's verified whole-session counts, common
+# fit key and a historical flag. Returns the complete validated H1 session,
+# split support and fit identity. No model fit or file write is performed.
+prepare_heldout_session <- function(session, audit, blocks, detail, reference_counts, fit_key, historical) {
+  key <- session[c("mouse", "session")]
+  paths <- stats::setNames(detail$detail_path, detail$outcome)
+  p <- read_heldout_trials(paths[["switch_persistence"]], key)
+  a <- read_heldout_trials(paths[["post_first_correct_accuracy"]], key)
+  terminals <- c("CT016_2026-05-10_170741" = 79L, "CT024_2026-05-25_173624" = 64L,
+                 "CT024_2026-06-03_143126" = 54L)
+  allowed <- historical && session$session %in% names(terminals)
+  prepared <- prepare_block_choices(audit, blocks, p, a, allow_extra_terminal = allowed)
+  extra <- prepared$block_evidence$block_ix[!prepared$block_evidence$in_frozen_audit]
+  if (length(extra) && (!allowed || extra != terminals[[session$session]])) {
+    stop("Unexpected extra terminal block for ", session$session, call. = FALSE)
+  }
+  assignments <- assign_heldout_blocks(audit)
+  counts <- count_split_choices(assignments, prepared, reference_counts)
+  splits <- unique(assignments[c("design", "fold")])
+  support <- lapply(seq_len(nrow(splits)), function(index) {
+    split <- splits[index, ]
+    rows <- assignments$design == split$design & assignments$fold == split$fold
+    cbind(key, split, seed = session$seed, heldout_split_support(assignments[rows, ]))
+  })
+  list(key = key, path = file.path(dirname(session$input_csv), "context_switch_heldout"),
+       cache_key = c(fit_key, as.list(key), list(seed = session$seed,
+         detail_sha256 = stats::setNames(detail$detail_sha256, detail$outcome))),
+       blocks = blocks, block_evidence = prepared$block_evidence, assignments = assignments,
+       choice_counts = counts, support = do.call(rbind, support))
+}
+
+# Inputs: scoped session count and requested workers (NULL or positive
+# integer). Returns available worker count capped by scope, serial on Windows.
+heldout_worker_count <- function(n_sessions, workers) {
+  if (!is.null(workers) && (!is.numeric(workers) || length(workers) != 1L || !is.finite(workers) ||
+      workers < 1 || workers != floor(workers))) stop("workers must be a positive integer.", call. = FALSE)
+  if (.Platform$OS.type == "windows") return(1L)
+  available <- if (nzchar(Sys.which("nproc"))) {
+    suppressWarnings(as.integer(system2("nproc", stdout = TRUE)))
+  } else parallel::detectCores()
+  if (length(available) != 1L || is.na(available) || available < 1L) available <- 1L
+  if (is.null(workers)) workers <- available
+  as.integer(min(workers, available, n_sessions))
+}
+
+# Inputs: validated plan, writable review directory and logical rerun flag.
+# Returns one verified immutable-session path and SHA-256 per scoped owner.
+collect_heldout_sessions <- function(plan, directory, rerun) {
+  variables <- c("OMP_NUM_THREADS", "OPENBLAS_NUM_THREADS", "MKL_NUM_THREADS", "VECLIB_MAXIMUM_THREADS")
+  previous <- Sys.getenv(variables, unset = NA_character_)
+  do.call(Sys.setenv, as.list(stats::setNames(rep("1", length(variables)), variables)))
+  on.exit({
+    if (any(!is.na(previous))) do.call(Sys.setenv, as.list(previous[!is.na(previous)]))
+    if (anyNA(previous)) Sys.unsetenv(names(previous)[is.na(previous)])
+  })
+  # Each job can publish a complete session independently of other jobs.
+  run_job <- function(job) tryCatch(persist_heldout_session(job, rerun), error = identity)
+  results <- if (plan$workers == 1L) lapply(plan$jobs, run_job) else {
+    parallel::mclapply(plan$jobs, run_job, mc.cores = plan$workers, mc.set.seed = FALSE, mc.preschedule = FALSE)
+  }
+  for (index in seq_along(results)) {
+    result <- results[[index]]
+    id <- plan$roster$session[index]
+    if (!is.list(result) || is.null(result$path)) {
+      reason <- if (inherits(result, "error")) conditionMessage(result) else paste(result, collapse = " ")
+      stop("Held-out session ", id, " failed. ", reason, call. = FALSE)
+    }
+    append_tts_cv_log(directory, sprintf("%s %s in %.2f seconds", if (result$reused) "Reused" else "Saved",
+                                         id, result$elapsed))
+  }
+  paths <- vapply(results, "[[", character(1), "path")
+  hashes <- unname(heldout_path_hashes(paths))
+  recorded <- vapply(results, "[[", character(1), "sha256")
+  if (!identical(hashes, recorded)) stop("Session results changed while collecting the run.", call. = FALSE)
+  cbind(plan$scope$sessions, result_path = paths, result_sha256 = hashes)
+}
+
+# Inputs: validated job and rerun flag. Returns its verified result path, SHA,
+# elapsed seconds and reuse flag. A new session cache receives its marker last.
+persist_heldout_session <- function(job, rerun) {
+  started <- proc.time()[["elapsed"]]
+  if (!rerun) {
+    for (directory in heldout_saved_directories(job$path)) {
+      marker <- read_choice_completion(directory, "result.rds")
+      if (is.null(marker) || !identical(marker$cache_key, job$cache_key)) next
+      path <- file.path(directory, "result.rds")
+      result <- tryCatch(readRDS(path), error = function(failure) NULL)
+      if (valid_heldout_session_result(result, job)) {
+        return(list(path = path, sha256 = marker$output_sha256[["result.rds"]], reused = TRUE,
+                    elapsed = proc.time()[["elapsed"]] - started))
+      }
+    }
+  }
+  fit <- fit_heldout_session_labels(job$assignments, job$blocks, job$cache_key$seed)
+  result <- c(job[c("blocks", "block_evidence", "assignments", "choice_counts")],
+              list(split_labels = fit$label, inner_folds = fit$inner_folds,
+                   meta = list(generator = "fit_heldout_session_labels", cache_key = job$cache_key,
+                               units = heldout_units(), fitted_at = Sys.time())))
+  if (!valid_heldout_session_result(result, job)) stop("Held-out fit returned malformed saved tables.", call. = FALSE)
+  directory <- create_heldout_directory(job$path)
+  path <- file.path(directory, "result.rds")
+  save_tts_cv_rds(result, path)
+  digest <- tts_cv_sha256(directory, "result.rds")
+  save_tts_cv_rds(list(cache_key = job$cache_key, output_sha256 = digest), file.path(directory, "complete.rds"))
+  list(path = path, sha256 = digest[[1L]], reused = FALSE, elapsed = proc.time()[["elapsed"]] - started)
+}
+
+# Inputs: result list or NULL and its validated session job. Returns logical(1)
+# indicating exact evidence, split keys, seed and attempted-fold coverage.
+valid_heldout_session_result <- function(result, job) {
+  if (!is.list(result) || !identical(result$meta$cache_key, job$cache_key)) return(FALSE)
+  for (field in c("blocks", "block_evidence", "assignments", "choice_counts")) {
+    if (!identical(result[[field]], job[[field]])) return(FALSE)
+  }
+  features <- result$split_labels
+  inner <- result$inner_folds
+  keys <- c("mouse", "session", "design", "fold")
+  columns <- c(keys, "seed", "fit_status", "label", "n_fit", "rule_id", "rule_version")
+  if (!is.data.frame(features) || !is.data.frame(inner) || !all(columns %in% names(features)) ||
+      !all(c(keys, "row_id", "block_ix", "fold_id") %in% names(inner)) ||
+      !identical(as.list(features[keys]), as.list(job$support[keys])) ||
+      !isTRUE(all(features$seed == job$cache_key$seed & features$n_fit == job$support$n_fit)) ||
+      !all(features$rule_id %in% job$cache_key$rule$id & features$rule_version %in% job$cache_key$rule$version) ||
+      !all(features$fit_status %in% c("ok", "fit_error", "insufficient_blocks", "constant_response",
+                                     "missing_side", "insufficient_side_variation")) ||
+      !all(features$label %in% c(choice_labels, "unavailable")) ||
+      !all((features$fit_status == "ok") == (features$label %in% choice_labels))) return(FALSE)
+  attempted <- features[features$fit_status %in% c("ok", "fit_error"), ]
+  selected <- job$assignments$fit_eligible &
+    heldout_summary_keys(job$assignments, keys) %in% heldout_summary_keys(attempted, keys)
+  expected <- job$assignments[selected, c(keys, "row_id", "block_ix")]
+  if (!identical(as.list(inner[names(expected)]), as.list(expected))) return(FALSE)
+  folds <- lapply(attempted$n_fit, make_block_cv_folds, seed = job$cache_key$seed, nfolds = 10L)
+  identical(inner$fold_id, as.integer(unlist(folds)))
+}
+
+# Inputs: list of identically structured session results and character table
+# name. Returns a row-bound data.frame in scoped session and split order.
+bind_heldout_results <- function(results, field) {
+  result <- do.call(rbind, lapply(results, "[[", field))
+  rownames(result) <- NULL
+  result
+}
+
+# Inputs: CLI argument vector and logical batch flag. Returns named arguments
+# for the corresponding runner. Paths may contain spaces.
+parse_heldout_cli <- function(arguments, batch) {
+  flags <- c("dry_run", "rerun")
+  required <- c("cohort_dir", "choice_run", "output_root", if (!batch) "session_id")
+  allowed <- c(required, flags, if (batch) "workers")
+  options <- list()
+  while (length(arguments)) {
+    option <- gsub("-", "_", substring(arguments[1L], 3L), fixed = TRUE)
+    if (!startsWith(arguments[1L], "--") || !option %in% allowed || option %in% names(options)) {
+      stop("Unknown or duplicate option ", arguments[1L], call. = FALSE)
+    }
+    if (option %in% flags) {
+      options[[option]] <- TRUE
+      arguments <- arguments[-1L]
+    } else {
+      if (length(arguments) < 2L || startsWith(arguments[2L], "--")) {
+        stop("Missing value for ", arguments[1L], call. = FALSE)
+      }
+      options[[option]] <- if (option == "workers") suppressWarnings(as.numeric(arguments[2L])) else arguments[2L]
+      arguments <- arguments[-c(1L, 2L)]
+    }
+  }
+  missing <- setdiff(required, names(options))
+  if (length(missing)) stop("Specify ", paste0("--", gsub("_", "-", missing, fixed = TRUE), collapse = ", "), call. = FALSE)
+  options
+}
+
+# Input: completed directory path or dry-run plan. Prints run or scope/support
+# information and returns the input invisibly.
+print_heldout_request <- function(result) {
+  if (is.list(result)) {
+    cat(sprintf("Planned %d split fits across %d sessions with %d workers.\n",
+                nrow(result$split_support), nrow(result$roster), result$workers),
+        paste(result$roster$session, collapse = "\n"), "\n", sep = "")
+    print(result$split_support[c("session", "design", "fold", "seed", "n_original", "n_fit")], row.names = FALSE)
+  } else cat(result, "\n", sep = "")
+  invisible(result)
+}
+
+if (sys.nframe() == 0L) {
+  print_heldout_request(do.call(run_context_switch_heldout, parse_heldout_cli(commandArgs(TRUE), batch = FALSE)))
+}
