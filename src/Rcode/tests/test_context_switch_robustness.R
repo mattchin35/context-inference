@@ -58,7 +58,8 @@ test_robustness_membership <- function(module) {
   reference <- data.frame(mouse = c("B", "C"), outcome = "switch_persistence", contrast = "choice_1",
                           difference_pp = c(-2, 3))
   result <- module$compare_robustness_membership(reference, mouse, fold)
-  within <- subset(result, left_comparison == "five_fold_shared" & right_comparison == "five_fold_heldout")
+  within <- subset(result, left_comparison == "five_fold_shared" & right_comparison == "five_fold_heldout" &
+                     outcome == "switch_persistence")
   one <- subset(within, contrast == "choice_1")
   stopifnot(nrow(one) == 1L, one$n_left == 2L, one$n_right == 2L, one$left_mouse_ids == "A;B",
             one$right_mouse_ids == "A;C", one$match_status == "matched", one$n_matched == 1L,
@@ -72,7 +73,7 @@ test_robustness_membership <- function(module) {
   stopifnot(same$match_status == "identical", is.na(same$matched_left_mean_pp),
             same$original_left_mean_pp == 4, same$original_right_mean_pp == 5)
   across <- subset(result, left_comparison == "five_fold_heldout" & right_comparison == "ten_fold_heldout" &
-                     contrast == "choice_1")
+                     outcome == "switch_persistence" & contrast == "choice_1")
   stopifnot(across$match_status == "matched", across$matched_mouse_ids == "C",
             across$matched_left_mean_pp == 4, across$matched_right_mean_pp == 5)
 }
