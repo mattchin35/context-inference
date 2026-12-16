@@ -16,13 +16,19 @@ rm(.heldout_summary_file, .heldout_summary_frame, .heldout_summary_dir)
 
 # Inputs: count_split_choices() count rows and one primary split label per
 # mouse/session/design/fold, for every session in the nonempty owned roster.
+# infer is a logical scalar, and designs names the requested complete designs.
 # Returns a named list of session_estimates, mouse_fold_means, fold_differences,
 # mouse_estimates, cohort_estimates, mouse_differences and inference. Group
 # means and SDs are proportions; paired effects, SDs and intervals are pp.
-summarize_heldout_choices <- function(counts, labels, roster) {
+# infer = FALSE skips all tests and returns NULL in the inference field.
+summarize_heldout_choices <- function(counts, labels, roster, infer = TRUE,
+                                      designs = c("five_fold", "ten_fold", "chronological")) {
   rule <- tts_primary_session_rule()
   minimum <- c(five_fold = 3L, ten_fold = 5L, chronological = 1L)
   plan <- data.frame(design = rep(names(minimum), c(5L, 10L, 1L)), fold = c(1:5, 1:10, 1L))
+  if (!is.logical(infer) || length(infer) != 1L || is.na(infer) ||
+      !length(designs) || !all(designs %in% names(minimum))) stop("Invalid held-out summary options.")
+  plan <- plan[plan$design %in% designs, ]
   validate_heldout_summary_inputs(counts, labels, roster, plan, rule)
   plan <- rbind(transform(plan, portion = "shared"), transform(plan, portion = "heldout"))
   cells <- c("outcome", "stratum", "position", "measure")
@@ -69,22 +75,29 @@ summarize_heldout_choices <- function(counts, labels, roster) {
   cohort <- choice_group_moments(mouse, cohort_keys, mouse$mean)
   names(cohort)[names(cohort) == "n"] <- "n_mice"
 
-  inference_rows <- differences$measure == "choice_probability" & differences$stratum == "combined" &
-    differences$contrast %in% c(paste0("choice_", 1:4), "average") & differences$paired
-  contrasts <- differences[inference_rows, ]
-  inference_plan <- unique(plan[c("design", "portion")])
-  inference <- do.call(rbind, lapply(seq_len(nrow(inference_plan)), function(index) {
-    slice <- inference_plan[index, ]
-    selected <- contrasts$design == slice$design & contrasts$portion == slice$portion
-    estimates <- infer_choice_differences(contrasts[selected, ], rule$id, rule$version)
-    estimates[c("design", "portion")] <- slice
-    estimates
-  }))
+  inference <- if (infer) infer_heldout_designs(differences, unique(plan[c("design", "portion")]), rule)
   rownames(sessions) <- rownames(fold_means) <- rownames(fold_differences) <- NULL
-  rownames(mouse) <- rownames(cohort) <- rownames(differences) <- rownames(inference) <- NULL
+  rownames(mouse) <- rownames(cohort) <- rownames(differences) <- NULL
   list(session_estimates = sessions, mouse_fold_means = fold_means, fold_differences = fold_differences,
        mouse_estimates = mouse, cohort_estimates = cohort, mouse_differences = differences,
        inference = inference)
+}
+
+# Inputs: final mouse differences, one planned row per design/portion, and
+# the primary rule. Returns ten test rows per design/portion in effect pp.
+infer_heldout_designs <- function(differences, plan, rule) {
+  keep <- differences$measure == "choice_probability" & differences$stratum == "combined" &
+    differences$contrast %in% c(paste0("choice_", 1:4), "average") & differences$paired
+  differences <- differences[keep, ]
+  inference <- do.call(rbind, lapply(seq_len(nrow(plan)), function(index) {
+    slice <- plan[index, ]
+    selected <- differences$design == slice$design & differences$portion == slice$portion
+    estimates <- infer_choice_differences(differences[selected, ], rule$id, rule$version)
+    estimates[c("design", "portion")] <- slice
+    estimates
+  }))
+  rownames(inference) <- NULL
+  inference
 }
 
 # Input: complete met/unmet mouse means within each fold/portion for combined
