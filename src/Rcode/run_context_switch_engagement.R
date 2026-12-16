@@ -14,8 +14,341 @@ if (is.null(.engagement_runner_file)) {
   }
 }
 .engagement_runner_dir <- dirname(normalizePath(.engagement_runner_file, mustWork = TRUE))
+.engagement_runner_root <- dirname(dirname(.engagement_runner_dir))
+source(file.path(.engagement_runner_dir, "run_context_switch_choice_comparison.R"), local = TRUE)
 source(file.path(.engagement_runner_dir, "context_switch_engagement.R"), local = TRUE)
+source(file.path(.engagement_runner_dir, "context_switch_engagement_summaries.R"), local = TRUE)
 rm(.engagement_runner_file, .engagement_runner_frame)
+
+# Args: character paths to a frozen cohort, verified classification, and
+# output root, one full session ID, and logical dry_run/rerun flags. Returns
+# a read-only plan or absolute completed analysis path. Latencies use seconds.
+run_context_switch_engagement <- function(cohort_dir, classification_run, output_root, session_id,
+                                          dry_run = FALSE, rerun = FALSE) {
+  if (is.null(session_id)) stop("Specify one full session ID.", call. = FALSE)
+  run_engagement_request(cohort_dir, classification_run, output_root, session_id, 1L, dry_run, rerun)
+}
+
+# Args: run paths and flags as above; NULL session_id scopes the frozen roster,
+# and workers is a positive integer or NULL. Returns the plan or completed path.
+run_engagement_request <- function(cohort_dir, classification_run, output_root, session_id, workers, dry_run, rerun) {
+  for (flag in list(dry_run, rerun)) {
+    if (!is.logical(flag) || length(flag) != 1L || is.na(flag)) {
+      stop("dry_run and rerun must be logical scalars.", call. = FALSE)
+    }
+  }
+  started <- proc.time()[["elapsed"]]
+  plan <- plan_engagement_request(cohort_dir, classification_run, output_root, session_id, workers)
+  if (dry_run) return(plan)
+  if (!rerun) {
+    completed <- find_engagement_run(plan)
+    if (!is.null(completed)) {
+      verify_engagement_plan(plan)
+      return(completed)
+    }
+  }
+
+  directory <- create_engagement_run_directory(plan$output_root)
+  append_tts_cv_log(directory, paste("Started", plan$cache_key$version, "with", plan$workers, "session workers"),
+                    paste("Frozen cohort", plan$cohort_dir), paste("Classification", plan$classification_run),
+                    paste("Sessions", paste(plan$manifest$session, collapse = ", ")))
+  tryCatch({
+    indices <- seq_len(nrow(plan$manifest))
+    run_one <- function(i) {
+      tryCatch(collect_engagement_session(plan, i, rerun), error = function(failure) list(error = conditionMessage(failure)))
+    }
+    if (plan$workers > 1L) {
+      results <- parallel::mclapply(indices, run_one, mc.cores = plan$workers, mc.preschedule = FALSE)
+    } else results <- lapply(indices, run_one)
+    failures <- character()
+    for (i in indices) {
+      session <- plan$manifest$session[i]
+      result <- results[[i]]
+      if (is.null(result) || inherits(result, "try-error") || !is.null(result$error)) {
+        reason <- if (is.list(result)) result$error else "Session worker stopped before returning a result."
+        failures <- c(failures, paste(session, reason))
+        next
+      }
+      append_tts_cv_log(directory, paste(if (result$index$reused) "Reused" else "Saved", session), result$events)
+    }
+    if (length(failures)) stop(paste(failures, collapse = "\n"), call. = FALSE)
+    publish_engagement_run(directory, plan, results, started, rerun)
+  }, error = function(failure) {
+    append_tts_cv_log(directory, paste("Engagement analysis failed", conditionMessage(failure)))
+    stop(failure)
+  })
+  directory
+}
+
+# Args: cohort/classifier/output paths, optional session ID and worker count.
+# Returns a read-only plan with scoped frozen inputs, the E0-compatible source
+# manifest, verified labels and versioned analysis and session cache identities.
+plan_engagement_request <- function(cohort_dir, classification_run, output_root, session_id, workers) {
+  cohort_dir <- absolute_tts_cv_path(cohort_dir, must_exist = TRUE)
+  frozen_paths <- c("blocks.csv", "audit.csv", "session_paths.csv")
+  frozen_sha256 <- tts_cv_sha256(cohort_dir, frozen_paths)
+  if (basename(cohort_dir) == "sac_tts_2026-11-08_195003_cohort") {
+    verify_tts_cv_historical_pins(frozen_sha256)
+  }
+  cohort <- read_tts_cv_cohort(cohort_dir)
+  roster_path <- file.path(cohort_dir, "session_paths.csv")
+  plan <- plan_choice_comparison(classification_run, roster_path, output_root, session_id, "fitted_primary", workers)
+  if (!identical(plan$rule_version, "1") || any(!plan$labels$label %in% choice_labels)) {
+    stop("Engagement requires verified criterion labels from fitted_primary version 1.", call. = FALSE)
+  }
+  if (!identical(frozen_sha256, tts_cv_sha256(cohort_dir, frozen_paths))) {
+    stop("Frozen cohort inputs changed while planning engagement.", call. = FALSE)
+  }
+  available <- parallel::detectCores()
+  if (is.na(available) || .Platform$OS.type == "windows") available <- 1L
+  plan$workers <- min(available, plan$workers)
+  plan$cohort_dir <- cohort_dir
+  plan$audit <- cohort$audit[cohort$audit$session %in% plan$roster$session, ]
+  plan$blocks <- cohort$blocks[cohort$blocks$session %in% plan$roster$session, ]
+
+  roster <- plan$roster
+  if (anyNA(roster$input_csv) || any(!startsWith(roster$input_csv, "/"))) {
+    stop("The frozen roster must provide an absolute input path per session.", call. = FALSE)
+  }
+  stem <- file.path(dirname(roster$input_csv), roster$session)
+  raw <- paste0(stem, "_trials.csv")
+  detail <- paste0(stem, "_post_first_correct_accuracy_trials.csv")
+  digests <- read_engagement_digests(c(raw, detail))
+  label <- plan$labels$label[match(roster$session, plan$labels$session)]
+  plan$manifest <- data.frame(roster[c("mouse", "session")], label = label,
+                              raw_path = raw, raw_sha256 = unname(digests[raw]),
+                              mapping_path = detail, mapping_sha256 = unname(digests[detail]))
+
+  sources <- file.path("src", "Rcode", c("run_context_switch_engagement.R", "run_context_switch_engagement_batch.R",
+    "context_switch_engagement.R", "context_switch_engagement_summaries.R", "context_switch_choice_summaries.R",
+    "context_switch_paired_inference.R", "run_context_switch_choice_comparison.R", "context_switch_choice_counts.R",
+    tts_cv_source_names()))
+  source_sha256 <- tts_cv_sha256(.engagement_runner_root, sources)
+  plan$cache_key <- list(version = "context_switch_engagement_v1", r_version = R.version.string,
+                         frozen_sha256 = frozen_sha256, source_sha256 = source_sha256,
+                         scope = plan$scope, rule_id = plan$rule_id, rule_version = plan$rule_version,
+                         classification_marker_sha256 = plan$classification_marker_sha256, manifest = plan$manifest)
+  # Only trial-reading code and session calculations belong in the session key.
+  plan$session_identity <- list(version = "engagement_session_v1", r_version = R.version.string,
+    calculation_sha256 = source_sha256[[file.path("src", "Rcode", "context_switch_engagement.R")]],
+    alignment = lapply(list(read_engagement_trials, read_engagement_csv, engagement_id, read_engagement_manual_flag),
+                       function(reader) deparse(body(reader), width.cutoff = 500L)))
+  plan
+}
+
+# Args: unique absolute source paths. Returns a SHA-256 vector named by path,
+# or reports missing trials or mapping inputs before any calculations occur.
+read_engagement_digests <- function(paths) {
+  digests <- choice_file_digests(paths)
+  if (anyNA(digests)) stop("Missing engagement input: ", paths[which(is.na(digests))[1L]], call. = FALSE)
+  stats::setNames(digests, paths)
+}
+
+# Args: validated plan, manifest row index and logical rerun flag. Returns
+# the cached or fresh E1 tables, session result index row and log events.
+collect_engagement_session <- function(plan, index, rerun) {
+  entry <- plan$manifest[index, ]
+  owner <- plan$roster[index, ]
+  audit <- plan$audit[plan$audit$session == entry$session, , drop = FALSE]
+  blocks <- plan$blocks[plan$blocks$session == entry$session, , drop = FALSE]
+  key <- c(plan$session_identity, list(mouse = entry$mouse, session = entry$session,
+    raw_sha256 = entry$raw_sha256, mapping_sha256 = entry$mapping_sha256, audit_ids = sort(audit$block_ix),
+    block_sides = stats::setNames(as.character(blocks$side), blocks$block_ix)[order(blocks$block_ix)]))
+  directory <- file.path(dirname(entry$raw_path), "context_switch_engagement")
+  if (!dir.exists(directory)) dir.create(directory, showWarnings = FALSE)
+  fingerprint <- tempfile(".engagement_key_", tmpdir = directory)
+  on.exit(unlink(fingerprint))
+  saveRDS(key, fingerprint)
+  key_sha256 <- tts_cv_sha256(directory, basename(fingerprint))[[1L]]
+  path <- file.path(directory, paste0(key$version, "_", key_sha256, ".rds"))
+  stored <- if (!rerun && file.exists(path)) {
+    tryCatch(readRDS(path), error = function(failure) NULL, warning = function(failure) NULL)
+  }
+  reused <- is.list(stored) && identical(stored$cache_key, key) &&
+    all(c("session_selections", "session_counts", "trial_flags") %in% names(stored$tables))
+  if (!reused) {
+    events <- character()
+    tables <- withCallingHandlers({
+      summarize_engagement_session(read_engagement_trials(owner, audit, blocks))
+    }, message = function(event) {
+      events <<- c(events, trimws(conditionMessage(event)))
+      invokeRestart("muffleMessage")
+    }, warning = function(event) {
+      events <<- c(events, paste("Warning", trimws(conditionMessage(event))))
+      invokeRestart("muffleWarning")
+    })
+    if (!identical(unname(read_engagement_digests(c(entry$raw_path, entry$mapping_path))),
+                   c(entry$raw_sha256, entry$mapping_sha256))) {
+      stop("Session trial inputs changed during computation.", call. = FALSE)
+    }
+    stored <- list(cache_key = key, tables = tables, events = events)
+    save_tts_cv_rds(stored, path)
+  }
+  result_index <- data.frame(entry[c("mouse", "session")], result_path = path,
+                             result_sha256 = tts_cv_sha256(directory, basename(path))[[1L]], reused = reused)
+  list(tables = stored$tables, events = stored$events, index = result_index)
+}
+
+# Args: analysis output root path. Returns a new absolute timestamped run path
+# using a numeric suffix when multiple runs start in the same second.
+create_engagement_run_directory <- function(output_root) {
+  dir.create(output_root, recursive = TRUE, showWarnings = FALSE)
+  stamp <- format(Sys.time(), "%Y-%m-%d_%H%M%S", tz = "America/New_York")
+  base <- file.path(output_root, paste0("context_switch_engagement_", stamp))
+  for (suffix in 0:999) {
+    path <- if (suffix) paste0(base, sprintf("_%03d", suffix)) else base
+    if (dir.create(path, showWarnings = FALSE)) return(path)
+    if (!dir.exists(path)) break
+  }
+  stop("Could not create an engagement run directory in ", output_root, call. = FALSE)
+}
+
+# Args: analysis source SHA-256 hashes keyed by repository-relative path.
+# Returns character relative paths required for a completed run.
+engagement_run_files <- function(source_hashes) {
+  c("session_selections.csv", "session_counts.csv", "mouse_differences.csv", "inference.csv", "support.csv",
+    "trial_flags.csv", "session_index.csv", "metadata.rds", "run.log", "SUMMARY.md",
+    file.path("scripts", names(source_hashes)))
+}
+
+# Args: validated plan. Returns the newest matching completed run directory,
+# or NULL if its run inputs, published files or session caches are unavailable.
+find_engagement_run <- function(plan) {
+  if (!dir.exists(plan$output_root)) return(NULL)
+  directories <- rev(sort(list.dirs(plan$output_root, full.names = TRUE, recursive = FALSE)))
+  directories <- directories[startsWith(basename(directories), "context_switch_engagement_")]
+  files <- engagement_run_files(plan$cache_key$source_sha256)
+  for (directory in directories) {
+    marker <- tryCatch(readRDS(file.path(directory, "complete.rds")), error = function(failure) NULL,
+                       warning = function(failure) NULL)
+    if (!is.list(marker) || !identical(marker$cache_key[names(plan$cache_key)], plan$cache_key) ||
+        is.null(read_choice_completion(directory, files))) next
+    index <- marker$cache_key$session_results
+    if (!is.data.frame(index) || !all(c("mouse", "session", "result_path", "result_sha256") %in% names(index)) ||
+        !identical(index$session, plan$manifest$session) || !identical(index$mouse, plan$manifest$mouse)) next
+    metadata <- tryCatch(readRDS(file.path(directory, "metadata.rds")), error = function(failure) NULL,
+                         warning = function(failure) NULL)
+    if (!is.list(metadata) || !identical(metadata$cache_key, marker$cache_key)) next
+    current <- choice_file_digests(index$result_path)
+    if (identical(index$result_sha256, current)) return(directory)
+  }
+  NULL
+}
+
+# Args: validated plan. Returns invisible NULL or fails before publication
+# when a frozen input, trial file, classification or source changed mid-run.
+verify_engagement_plan <- function(plan) {
+  key <- plan$cache_key
+  manifest <- plan$manifest
+  paths <- c(manifest$raw_path, manifest$mapping_path)
+  current <- unname(read_engagement_digests(paths))
+  expected <- c(manifest$raw_sha256, manifest$mapping_sha256)
+  if (!identical(current, expected)) {
+    stop("Engagement input changed during the run: ", paths[which(current != expected)[1L]], call. = FALSE)
+  }
+  if (!identical(tts_cv_sha256(plan$cohort_dir, names(key$frozen_sha256)), key$frozen_sha256) ||
+      !identical(tts_cv_sha256(plan$classification_run, "complete.rds")[[1L]], key$classification_marker_sha256) ||
+      is.null(read_choice_completion(plan$classification_run, c("labels.rds", "metadata.rds"))) ||
+      !identical(tts_cv_sha256(.engagement_runner_root, names(key$source_sha256)), key$source_sha256)) {
+    stop("Frozen inputs, classification or calculation code changed during engagement analysis.", call. = FALSE)
+  }
+  invisible(NULL)
+}
+
+# Args: created run directory, validated plan, one result per scoped session,
+# elapsed clock start (seconds), and rerun flag. Writes calculation tables,
+# provenance and completion marker. Returns invisible NULL.
+publish_engagement_run <- function(directory, plan, results, started, rerun) {
+  session_tables <- lapply(results, `[[`, "tables")
+  tables <- summarize_engagement_cohort(session_tables, plan$labels)
+  tables$trial_flags <- do.call(rbind, lapply(session_tables, `[[`, "trial_flags"))
+  tables$session_index <- do.call(rbind, lapply(results, `[[`, "index"))
+  key <- plan$cache_key
+  key$session_results <- tables$session_index[c("mouse", "session", "result_path", "result_sha256")]
+  source_paths <- names(key$source_sha256)
+  targets <- file.path(directory, "scripts", source_paths)
+  for (parent in unique(dirname(targets))) dir.create(parent, recursive = TRUE, showWarnings = FALSE)
+  if (!all(file.copy(file.path(.engagement_runner_root, source_paths), targets)) ||
+      !identical(tts_cv_sha256(file.path(directory, "scripts"), source_paths), key$source_sha256)) {
+    stop("Could not archive the planned engagement source files.", call. = FALSE)
+  }
+  for (name in names(tables)) {
+    utils::write.csv(tables[[name]], file.path(directory, paste0(name, ".csv")), row.names = FALSE, na = "")
+  }
+
+  group <- table(factor(plan$labels$label, levels = choice_labels))
+  primary <- tables$inference[tables$inference$endpoint == "overall_median", ]
+  estimate <- if (primary$n_paired) {
+    sprintf("Across %d paired mice, the mean difference in session median choice latency was %.4g seconds (met minus unmet).",
+            primary$n_paired, primary$mean_difference_s)
+  } else "A paired mouse difference is unavailable for this scope."
+  interval <- if (is.finite(primary$ci_lower_s) && is.finite(primary$ci_upper_s)) {
+    sprintf("The pointwise 95%% t interval was %.4g to %.4g seconds (Holm-adjusted paired t p = %.4g).",
+            primary$ci_lower_s, primary$ci_upper_s, primary$p_t_holm)
+  }
+  writeLines(c("# Context-switch engagement", "",
+               "Compare choice latency within mice between criterion-met and criterion-unmet sessions.",
+               sprintf("Included %d sessions (%d met, %d unmet).", sum(group), group[[1L]], group[[2L]]),
+               estimate, interval, "", paste0("- ", plan$manifest$session, " (", plan$manifest$label, ")")),
+             file.path(directory, "SUMMARY.md"))
+  verify_engagement_plan(plan)
+  if (!identical(choice_file_digests(key$session_results$result_path), key$session_results$result_sha256)) {
+    stop("Engagement session results changed before publication.", call. = FALSE)
+  }
+  elapsed <- proc.time()[["elapsed"]] - started
+  metadata <- list(generator = "run_context_switch_engagement", version = key$version, r_version = R.version.string,
+                   scope = plan$scope, cohort_dir = plan$cohort_dir, classification_run = plan$classification_run,
+                   rule_id = plan$rule_id, rule_version = plan$rule_version,
+                   units = list(latency = "seconds", timestamps = "epoch seconds", trial_counts = "trials",
+                                session_counts = "sessions", mouse_counts = "mice"),
+                   workers = plan$workers, rerun = rerun, seed = NULL, quantile_type = 7L, signed_rank_zero_tolerance_s = 0,
+                   inference_family_sizes = c(primary = 1L, secondary = 6L),
+                   elapsed_seconds = elapsed, cache_key = key)
+  save_tts_cv_rds(metadata, file.path(directory, "metadata.rds"))
+  append_tts_cv_log(directory, sprintf("Completed engagement analysis after %.2f seconds", elapsed))
+  marker <- list(cache_key = key, output_sha256 = tts_cv_sha256(directory, engagement_run_files(key$source_sha256)))
+  save_tts_cv_rds(marker, file.path(directory, "complete.rds"))
+  invisible(NULL)
+}
+
+# Args: trailing command-line arguments and scalar batch flag. Returns a
+# named list of paths, worker count (batch only) and boolean runner options.
+parse_engagement_cli <- function(arguments, batch) {
+  flags <- c("dry_run", "rerun")
+  required <- c("cohort_dir", "classification_run", "output_root", if (!batch) "session_id")
+  allowed <- c(required, flags, if (batch) "workers")
+  options <- list()
+  while (length(arguments)) {
+    argument <- arguments[1L]
+    option <- gsub("-", "_", substring(argument, 3L), fixed = TRUE)
+    if (!startsWith(argument, "--") || !option %in% allowed || option %in% names(options)) {
+      stop("Unknown or duplicate option ", argument, call. = FALSE)
+    }
+    arguments <- arguments[-1L]
+    if (option %in% flags) {
+      options[[option]] <- TRUE
+    } else {
+      if (!length(arguments) || startsWith(arguments[1L], "--")) stop("Missing value for ", argument, call. = FALSE)
+      options[[option]] <- if (option == "workers") suppressWarnings(as.numeric(arguments[1L])) else arguments[1L]
+      arguments <- arguments[-1L]
+    }
+  }
+  missing <- setdiff(required, names(options))
+  if (length(missing)) stop("Specify ", paste0("--", gsub("_", "-", missing, fixed = TRUE), collapse = ", "), call. = FALSE)
+  options
+}
+
+# Args: absolute completed path or dry-run plan. Prints the result path or
+# writes the E0-compatible manifest to stdout and the plan metadata to stderr.
+# Returns the input invisibly.
+print_engagement_request <- function(result) {
+  if (is.list(result)) {
+    message(sprintf("Planned %d engagement sessions with %d workers. Classification marker SHA-256 %s",
+                    nrow(result$manifest), result$workers, result$classification_marker_sha256))
+    utils::write.csv(result$manifest, stdout(), row.names = FALSE)
+  } else cat(result, "\n", sep = "")
+  invisible(result)
+}
 
 # Args: owner, one roster row with character mouse/session/input_csv; audit,
 # all of that owner's original block_ix values; blocks, eligible block_ix/side
@@ -142,4 +475,8 @@ read_engagement_manual_flag <- function(raw) {
     flags[conflict] <- NA_real_
   }
   flags
+}
+
+if (sys.nframe() == 0L) {
+  print_engagement_request(do.call(run_context_switch_engagement, parse_engagement_cli(commandArgs(TRUE), batch = FALSE)))
 }
