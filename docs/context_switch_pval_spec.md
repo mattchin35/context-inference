@@ -7,11 +7,20 @@ How does the same mouse respond to a context change on days when it meets the pe
 - **Switch persistence.** After the correct side changes, how likely is the mouse to choose the previous side again, given that it has yet to switch?
 - **Post-first-correct accuracy.** Once the mouse has chosen the correct side in a block, how likely is it to choose correctly on each subsequent choice?
 
-We compare the first four choice positions separately and ask a fifth question about their [equally weighted average](#the-four-choice-average). All differences run in the same direction, **criterion-met minus criterion-unmet**. A negative persistence difference means less staying on the previous side. A positive accuracy difference means more correct choices after the first correct choice.
+We ask both questions at each of four choice positions and for their [equally weighted average](#the-four-choice-average). All differences are **criterion-met minus criterion-unmet**. A negative persistence difference means the mouse chose the previous side less often. A positive accuracy difference means it chose correctly more often after the first correct choice.
 
-The December 15, 2026 analysis included **216 sessions from nine mice**. The working rule classified 135 sessions as higher performance (criterion-met, Group 2) and 81 as lower performance (criterion-unmet, Group 1). Each mouse contributed to both groups. A label describes performance on one day. Later sessions can fall below criterion again.
+**Whole-session findings, December 15, 2026.** Across 216 sessions from nine mice, 135 sessions met the criterion (higher performance, Group 2) and 81 fell short (lower performance, Group 1). All nine mice contributed to both groups. The label describes performance that day. A mouse can fall below criterion again in a later session.
 
-Across the four positions, mice showed **14.06 percentage points less persistence** and **5.11 points higher accuracy** in criterion-met sessions. These are exploratory associations. The session label and persistence both use the moment of the first correct choice, which can produce group differences even if underlying behavior is stable. [Results by choice](#results-by-choice) and [limits on interpretation](#what-can-we-infer-from-these-differences) explain the evidence.
+On average across choices 1-4, persistence was **14.06 percentage points lower** and accuracy was **5.11 points higher** in criterion-met sessions. These [associations are exploratory](#what-can-we-infer-from-these-differences). The first correct choice helps determine both the label and the persistence curve.
+
+**Held-out findings, December 16, 2026.** On blocks excluded from the five-fold classification fits, persistence was **12.63 percentage points lower** and accuracy was **3.83 points higher**. The persistence difference also appeared in the ten-fold and chronological checks. The accuracy result varied with the test and split design. Both held-out averages kept their direction in the descriptive mouse and session omission checks. [Held-out results](#results-on-held-out-blocks) and [robustness results](#robustness-of-the-performance-group-comparisons)
+
+| Where to look | What it covers |
+| --- | --- |
+| [Whole-session results](#results-by-choice) | Estimates by choice, recorded session order and limits on interpretation |
+| [Held-out comparisons](#circularity-and-held-out-blocks) and [robustness](#robustness-of-the-performance-group-comparisons) | Results on separate blocks, paired support, omission checks and label stability |
+| [Technical reference](#technical-reference) | Statistical calculations, model selection, classification rules and data checks |
+| [Remaining work](#order-of-remaining-work) | Analysis sequence and deferred questions |
 
 ## How does a session meet the criterion?
 
@@ -56,9 +65,12 @@ On June 9, CT024 had 62 recorded blocks. The TTS fit used 60 eligible blocks and
 | Blocks still contributing / starting persistence blocks | - | 60/60 | 55/60 | 35/60 | 5/60 |
 | Correct choices / blocks reaching this accuracy position | 61/61 | 38/42 | 30/34 | 21/26 | 14/18 |
 
-At choice 4, **persistence was 20%**. In one of the five remaining blocks, CT024 chose the old side again. **Retention was 8.3%**. Only five of the original 60 blocks reached that choice. Later persistence points describe a progressively selected set of slow switches.
+**At choice 4, persistence was 20% and retention was 8.3%.** Of 60 starting blocks, five reached choice 4. In one of those five, CT024 chose the old side again. The two fractions answer different questions.
 
-The retention panel below persistence shows the fraction of starting blocks remaining at each choice. If a session starts with eligible blocks and none remain, retention is zero and persistence is undefined. With no starting blocks, both are undefined. Missing data cannot establish a zero. Retention follows the same averaging and pairing steps as the choice curves, using its own contributing sessions and mice. It is descriptive throughout.
+- Persistence (1/5) describes the behavior of the blocks still contributing. Later positions increasingly select for slow switches.
+- Retention (5/60) describes how much of the original sample remains. The panel below persistence shows retention at each position.
+
+A session with starting blocks but none remaining contributes zero retention and undefined persistence. With no starting blocks, both are undefined. Missing data cannot establish a zero. Retention is descriptive and follows the same averaging and pairing steps as the choice curves, using its own contributing sessions and mice.
 
 ## Choice behavior by performance group
 
@@ -71,7 +83,7 @@ The unit of inference is the **mouse**. Blocks provide counts, sessions provide 
 3. **Pair the groups** only when that mouse has an estimate in both groups at this position. A paired mouse contributes `D_mk = 100 * (met mean - unmet mean)` in percentage points. The sessions themselves need no one-to-one match.
 4. **Across mice**, average the paired mice's met means for one curve and their unmet means for the other. Their difference in percentage points equals the arithmetic mean of the mouse differences. The saved tables report the contributing mice, sessions and blocks for each point.
 
-An [individual-mouse figure](/home/matt/Documents/EXPERIMENTS/contextProjectData/cross_mouse_analysis/context_switch_choice_comparison/context_switch_choice_comparison_2026-12-15_114539/figures/choice_comparison_CT024.png) can show a supported group even if the other group is missing. The June 9 session alone can supply a point for CT024 but cannot yield a paired difference. Shading shows one sample standard deviation (SD) across sessions in an individual mouse and across paired mouse means in the [cohort figure](/home/matt/Documents/EXPERIMENTS/contextProjectData/cross_mouse_analysis/context_switch_choice_comparison/context_switch_choice_comparison_2026-12-15_114539/figures/choice_comparison_cohort.png). One observation supports a point but no SD. The bands describe variability. The confidence intervals below quantify uncertainty in the mean paired difference.
+An [individual-mouse figure](/home/matt/Documents/EXPERIMENTS/contextProjectData/cross_mouse_analysis/context_switch_choice_comparison/context_switch_choice_comparison_2026-12-15_114539/figures/choice_comparison_CT024.png) can show a supported group even if the other group is missing. The June 9 session alone can supply a point for CT024 but cannot yield a paired difference. Shading shows one sample standard deviation (SD) across sessions in an individual mouse and across paired mouse means in the [cohort figure](/home/matt/Documents/EXPERIMENTS/contextProjectData/cross_mouse_analysis/context_switch_choice_comparison/context_switch_choice_comparison_2026-12-15_114539/figures/choice_comparison_cohort.png). A single observation supports a point but no SD. The bands show variability within each group.
 
 ### The four-choice average
 
@@ -91,35 +103,11 @@ Each position gets one quarter of the weight. Pooling block counts across positi
 
 ## How to read the inference table
 
-For one row, let D be the vector of mouse differences for that choice or the four-choice average. There are ten rows, five per outcome. The accuracy anchor, retention, side-specific curves and individual mice have no separate tests.
+**Each row uses one difference per paired mouse.** The mean gives the change in percentage points. The pointwise 95% confidence interval (CI) describes uncertainty in that mean with the labels held fixed. Paired Cohen's `d_z` divides the mean by the sample SD of the mouse differences. A modest change can have a large standardized effect if it is consistent across mice.
 
-**Magnitude and precision.** The mean of D gives the change in percentage points. The pointwise 95% t confidence interval describes uncertainty in that mean conditional on the session labels. It covers one comparison at a time, without adjustment for the other choices. Paired Cohen's `d_z = mean(D) / sample_SD(D)` expresses the change in units of the variation in differences across mice. Even a modest change can yield a large standardized effect if mice change consistently. Report the percentage-point difference first.
+The primary two-sided paired t-test asks whether the mean difference is distinguishable from zero. The secondary exact Wilcoxon signed-rank test uses the signs and ranks of the differences. We apply Holm adjustment separately to the five persistence comparisons and the five accuracy comparisons for each test. The intervals are unadjusted. The anchor, retention, side-specific curves and individual mice have no separate tests.
 
-| Test | What does it ask? | Raw p | Holm p | Ordinary Bonferroni p |
-| --- | --- | --- | --- | --- |
-| Primary paired t | Is the mean mouse difference distinguishable from zero? | `p_t_raw` | **`p_t_holm`** | `p_t_bonferroni` |
-| Secondary exact Wilcoxon signed-rank | Are the signs and ranks of the differences compatible with symmetry around zero? | `p_wilcoxon_raw` | `p_wilcoxon_holm` | `p_wilcoxon_bonferroni` |
-| Historical exact sign | Among nonzero differences, are the two directions equally likely? | `p_raw` | `p_holm` | Unreported |
-
-All tests are two-sided. The paired t-test is a one-sample t-test on D with n - 1 degrees of freedom. Its interpretation and the interval assume independent mice and approximately normal mouse differences. With nine mice, inspect the [individual differences](/home/matt/Documents/EXPERIMENTS/contextProjectData/cross_mouse_analysis/context_switch_choice_comparison/context_switch_choice_comparison_2026-12-15_114539/figures/paired_mouse_differences.png) for unusually influential observations. Wilcoxon uses ranks of absolute differences, while the sign test ignores their sizes.
-
-### Why can different choices have the same adjusted p-value?
-
-Holm adjusts for multiple comparisons. We address two distinct scientific claims, one for persistence and one for accuracy. Each has a **family of five** comparisons, choices 1-4 and their average. We adjust each test method separately within each outcome. An untestable row stays missing and the planned family size remains five.
-
-For the paired t-test of accuracy, sort the five raw p-values from smallest to largest. Multiply them in order by 5, 4, 3, 2 and 1. At each step keep the largest product seen so far, capped at 1. Return the adjusted values to their original rows.
-
-| Accuracy contrast in sorted order | Raw p | Multiplier | Product | Holm p |
-| --- | ---: | ---: | ---: | ---: |
-| Average | 0.004079 | 5 | 0.020397 | 0.020397 |
-| Choice 1 | 0.013322 | 4 | 0.053290 | 0.053290 |
-| Choice 4 | 0.014012 | 3 | 0.042037 | 0.053290 |
-| Choice 3 | 0.018132 | 2 | 0.036265 | 0.053290 |
-| Choice 2 | 0.049531 | 1 | 0.049531 | 0.053290 |
-
-Choice 1 sets a value that none of the later products exceed. This explains the repeated 0.053290 despite different raw p-values. The secondary Bonferroni calculation multiplies **each raw p-value** by five and caps it at 1. Both corrections start from full-precision raw values. Only displayed values are rounded.
-
-**Numerical details.** The t-test, interval and effect sizes retain all differences, including zeros. For sign and signed-rank calculations only, an absolute difference at or below `1e-12` percentage points counts as zero. Apply this tolerance to the final mouse contrast, after averaging when applicable. Count zeros as sign ties and omit them from ranking. Equal absolute differences receive their average rank. With no nonzero differences, both direction-based tests are unavailable. With fewer than two pairs or zero sample SD, the t-test, interval and `d_z` are unavailable. Keep estimable quantities and report method-specific failures, including when exact ranks cannot be tested. [Paired calculations](../src/Rcode/context_switch_paired_inference.R) and [choice aggregation](../src/Rcode/context_switch_choice_summaries.R)
+See the [test assumptions and column key](#statistical-methods-and-column-key) and the [worked Holm calculation](#why-can-different-choices-have-the-same-adjusted-p-value).
 
 ## Results by choice
 
@@ -140,7 +128,15 @@ The [December 15 choice report](/home/matt/Documents/EXPERIMENTS/contextProjectD
 
 **Persistence.** The first choice showed little evidence of a difference. At choices 2-4, all nine mice were less likely to stay on the previous side in criterion-met sessions. By choice 4, mean retention was 32.7% in met sessions and 53.8% in unmet sessions. The choice-4 persistence estimates therefore describe different subsets of the starting blocks.
 
-**Accuracy.** Eight of nine mice had a positive four-choice average. At a 0.05 threshold, the primary test supports an average difference. All four individual Holm-adjusted p-values exceed 0.05 even though each pointwise interval excludes zero. The secondary signed-rank p-value for the average also exceeds 0.05. The evidence for higher accuracy is strongest for the mean change across positions.
+**Accuracy.** Eight of nine mice had a positive four-choice average. At a 0.05 threshold, the primary test supports an average difference. Each individual pointwise interval excludes zero, but all four adjusted p-values exceed 0.05. The signed-rank p-value for the average also exceeds 0.05. The evidence is strongest for the mean change across positions.
+
+### Does criterion attainment vary with prolonged task exposure?
+
+Rank each mouse's sessions chronologically within the full cohort roster. For each group, find that mouse's median recorded position. Subtract the unmet median from the met median. For CT024, the met median was 16.5 and the unmet median was 7, giving a shift of +9.5 recorded positions. Each mouse supplies one such shift.
+
+Across nine mice the **mean shift was +9.17 positions** (pointwise 95% CI +7.50 to +10.83, paired `d_z` = 4.23). The median shift was +9.5, with the middle half ranging from +7.5 to +9.5. The paired t-test of the mean shift gave p = 0.00000139 and the exact Wilcoxon test gave p = 0.003906. Recorded order is a separate, single comparison.
+
+Every mouse had later median positions for met sessions. Every mouse also had at least one unmet session after first meeting criterion. Recorded order approximates prolonged exposure because gaps can hide training. It does not give an exact learning day or determine the label. [Session-order figure](/home/matt/Documents/EXPERIMENTS/contextProjectData/cross_mouse_analysis/tts_session_classification/tts_session_classification_2026-12-14_201957/figures/session_order/tts_session_classification_2026-12-15_114538/session_order_cohort.png) and [verified report](/home/matt/Documents/EXPERIMENTS/contextProjectData/cross_mouse_analysis/tts_session_classification/tts_session_classification_2026-12-14_201957/figures/session_order/tts_session_classification_2026-12-15_114538/SUMMARY.md)
 
 ### What can we infer from these differences?
 
@@ -150,19 +146,206 @@ The results describe associations with a working performance rule. Three feature
 2. **Calibration on this cohort.** The December 12 rule decision followed inspection of session fits and preceded the choice comparisons. The analysis treats those labels as fixed. It does not propagate uncertainty in the fitted features or the selection of cutoffs.
 3. **Test selection after review.** The December 14 analysis tested consistency of direction. After reviewing the sign-test results, we chose the paired t-test on December 15 because the scientific question concerns the mean within-mouse change. The revised reports retained the same mouse differences and historical tests. This sequence makes the inference exploratory. [Verification and decision record](context_switch_paired_inference_plan.md#implementation-ledger)
 
-### Does criterion attainment vary with prolonged task exposure?
+## Circularity and held-out blocks
 
-Rank each mouse's sessions chronologically within the full cohort roster. For each group, find that mouse's median recorded position. Subtract the unmet median from the met median. For CT024, the met median was 16.5 and the unmet median was 7, giving a shift of +9.5 recorded positions. Each mouse supplies one such shift.
+If a session meets the performance criterion on one set of blocks, does the same mouse also behave differently on other blocks from that session? We assigned the label using a **classification set** and measured choices on a separate **held-out set**. We kept the rule and thresholds fixed and estimated the label anew for each split.
 
-Across nine mice the **mean shift was +9.17 positions** (pointwise 95% CI +7.50 to +10.83, paired `d_z` = 4.23). The median shift was +9.5, with the middle half ranging from +7.5 to +9.5. The paired t-test evaluates the mean shift (p = 0.00000139). The exact Wilcoxon p-value was 0.003906. This separate comparison has family size one, so raw, Holm and Bonferroni p-values agree within method. Rank and sign tests use exact zero here. The historical sign result is `p_value`.
+The [coverage preview](#coverage-before-refitting) used the existing whole-session labels to check feasibility. The December 16 comparison used the fitted label for each split on all 216 sessions in the frozen roster. [Cohort report](/home/matt/Documents/EXPERIMENTS/contextProjectData/cross_mouse_analysis/context_switch_heldout/context_switch_heldout_2026-12-16_081947/SUMMARY.md)
 
-Every mouse had later median positions for met sessions. Every mouse also had at least one unmet session after first meeting criterion. Recorded order approximates prolonged exposure because gaps can hide training. It does not give an exact learning day or determine the label. [Session-order figure](/home/matt/Documents/EXPERIMENTS/contextProjectData/cross_mouse_analysis/tts_session_classification/tts_session_classification_2026-12-14_201957/figures/session_order/tts_session_classification_2026-12-15_114538/session_order_cohort.png) and [verified report](/home/matt/Documents/EXPERIMENTS/contextProjectData/cross_mouse_analysis/tts_session_classification/tts_session_classification_2026-12-14_201957/figures/session_order/tts_session_classification_2026-12-15_114538/SUMMARY.md)
+### Three uses of cross-validation
 
-## Evidence for the TTS regression
+Cross-validation (CV) sets aside observations for a specific purpose. The purpose determines which observations can enter each fit.
 
-Two analyses served different purposes. Mixed-model cross-validation (CV) asked which model predicts a held-out block in a known session. The independent session fits supplied the features for the performance rule. The choice comparisons use the latter.
+| Analysis | What is set aside? | What do we learn? |
+| --- | --- | --- |
+| Mixed-model prediction, completed | Interleaved blocks from each known session | How accurately each candidate predicts TTS on other blocks. M3 was the working prediction model. |
+| Elastic-net tuning, repeated inside each new fit | Eligible blocks within one session's classification set, in ten inner folds | Which penalty minimizes prediction error. The resulting session fit supplies the slope, intercept and residual IQR for the label. |
+| Behavioral comparison, completed | A contiguous stretch of each session, called an outer fold | Whether the performance groups differ on choices that played no part in fitting or tuning their labels for that fold |
 
-### Which blocks supplied the regression data?
+### Which blocks are held out?
+
+We ran each design once on the same roster. Both outcomes used the same splits. Each design has a separate result alongside the whole-session reference.
+
+| Design | Classification and evaluation | Interpretation |
+| --- | --- | --- |
+| **Five folds, primary** | Classify on about 80% and evaluate on 20%. Hold out each of five stretches in turn. | How well does the distinction extend to other blocks in the session? |
+| Ten folds, sensitivity check | Classify on about 90% and evaluate on 10%. Hold out each of ten stretches in turn. | Does a larger classification set and a smaller evaluation set change the estimates? |
+| First half versus second half | Classify on the first half and evaluate once on the second half. For CT024 on June 9, each half contains 31 recorded blocks before exclusions. | Does early performance predict later behavior? Warm-up, fatigue or changes in motivation may contribute. |
+
+Use the frozen audit to assign stretches **before** filtering blocks. Number the N recorded blocks from 1 in chronological order. Stretch j ends at `floor(j * N / K)` for K folds. For the chronological comparison, the first half ends at `floor(N / 2)`. Keep original block IDs when joining the fit and trial records.
+
+### One fold from start to finish
+
+Consider a **hypothetical 60-block session** in the five-fold analysis. Each stretch has 12 blocks. Fold 2 holds out positions 13-24.
+
+| Block positions | Assigned role | How they enter the analysis |
+| --- | --- | --- |
+| 1-12 | Classification | Position 1 lacks a previous block. Positions 2-12 can enter the TTS fit if eligible. |
+| 13-24 | Held out | Use trial detail from these 12 blocks to score behavior. None enters the fit or penalty selection. |
+| 25 | Classification | Exclude this row from the fit because its reward predictor comes from held-out block 24. |
+| 26-60 | Classification | Use each eligible row with its original reward history. Position 26 still uses rewards from position 25. |
+
+**Fit the label.** Of 48 positions assigned to classification, 47 remain after the reward-history exclusion. Removing the opening block leaves at most 46 regression rows. Missing TTS or other exclusions can reduce that count further. At every boundary, omit a classification row whose original predecessor is held out. Never substitute an earlier block's reward count. The chronological design avoids this path automatically. Neighboring behavior can still be correlated.
+
+Each split requires at least ten eligible regression rows after exclusions, variation in TTS, both correct sides and variation in reward count within at least one side. The ten-row minimum supplements the [existing fit checks](../src/Rcode/tts_criterion.R) for this analysis only. The additive elastic net uses alpha 0.5, the right side as the reference and the `lambda.min` penalty. All standardization, tuning and fitted residuals use the classification rows. The ten shuffled inner folds use a seed of 12345 plus the zero-based session index in the full roster sorted by mouse and session. The [three unchanged cutoffs](#how-does-a-session-meet-the-criterion) apply to the split estimates. Failed fits carry an unavailable label and a reason. [Split fitter](../src/Rcode/context_switch_heldout_fits.R)
+
+**Score the choices.** Use the [original outcome definitions](#outcomes-and-block-boundaries) on the trial records for each assigned portion. Preserve the actual context at the boundary. A block excluded from regression may still contribute to a choice outcome. For instance, if five of the 12 held-out blocks reach persistence choice 4 and two stay, the session proportion at that position is 2/5. The denominator counts only blocks that reached that choice.
+
+Before filtering choices, match trial detail to the frozen audit by mouse, full session ID and original block ID. Use the accuracy detail's correct side in the current and preceding blocks to verify the previous side, current side and switch direction in the persistence detail. Where a frozen eligible TTS row exists, verify its side against the accuracy detail. A side mismatch stops scoring even if whole-session counts agree.
+
+### Shared-block diagnostic
+
+For every split, measure choices on the classification portion as well as the held-out portion. In the example, the two comparisons use the same fold-2 label for this session.
+
+| Comparison | Evidence used for the label | Where choices are scored |
+| --- | --- | --- |
+| Existing whole-session reference | Eligible rows from the whole session | All 60 assigned blocks, subject to outcome eligibility |
+| Shared-block diagnostic | Eligible rows among the 48 classification blocks | Positions 1-12 and 25-60 |
+| Held-out comparison | The same fit as the shared-block diagnostic | Positions 13-24 |
+
+Moving from the whole session to the held-out result changes both the labels and the observations scored. Comparing shared and held-out results keeps the labels fixed within each fold. A smaller held-out difference could reflect shared events, differences in contributing sessions or blocks, or changes in behavior over time. The gap alone cannot quantify the bias from circularity.
+
+### Averaging the held-out comparisons
+
+**Compute the group difference inside each fold. Average those differences within a mouse. Test one value per mouse.** Apply this sequence separately to the shared and held-out results for each design.
+
+1. **Session to mouse.** In fold 2, repeat the split for every session. Each session has one label for this fold and can receive a different label in another fold. At each choice, average supported session proportions equally within each mouse and group. Calculate the [met-minus-unmet difference](#within-mouse-and-collected-comparisons) in percentage points.
+2. **Four choices within a fold.** For each mouse and outcome, form the [four-choice average](#the-four-choice-average) only if all four paired differences exist in that fold. Missing choice 4 leaves choices 1-3 intact.
+3. **Folds within a mouse.** Hold out each stretch once. Weight supported folds equally for each contrast. For example, choice-4 differences of -8, unavailable, -14, -10 and -12 points give **-11 points from four of five folds**. For the average contrast, use only folds with a complete four-choice average.
+4. **Mice to cohort.** Average the eligible mice's final differences equally. The chronological comparison supplies one difference per mouse directly. Five folds from nine mice can supply 45 fold estimates, but the cohort test still has at most nine independent observations.
+
+### Coverage and inference
+
+| Level | Minimum support for a contrast |
+| --- | --- |
+| Session at one choice | One contributing block. With zero blocks, the proportion is undefined. |
+| Mouse in one fold | At least one supported session in each group for that choice. The four-choice average needs all four paired choices. |
+| Mouse across folds | At least 3 of 5 or 5 of 10 folds for the contrast. For the chronological comparison, the single split must be supported. |
+
+Apply the same coverage minima to all four choices. Retain supported choice-4 estimates and report their sparsity. Keep all five planned rows per outcome, with reasons for unavailable estimates. When a mouse lacks enough complete folds, its four-choice average is unavailable even if its individual choice estimates meet the coverage minima separately. A sparse fold receives the same weight as a well-supported one. Show contributing blocks, sessions, folds and mice. Keep the accuracy anchor and persistence retention descriptive.
+
+Use the [same mouse-level effect estimates and tests](#how-to-read-the-inference-table) for each comparison, with raw, Holm and ordinary Bonferroni p-values for the paired t and exact Wilcoxon tests. Keep two families of five contrasts per method and analysis, including untestable positions. Report each design separately, without adjustment across designs or averaging p-values. The five-fold held-out result leads interpretation regardless of which design gives the smallest p-value.
+
+### Results on held-out blocks
+
+All nine mice contributed to every contrast. These are mean four-choice differences in percentage points. Each design's shared and held-out results use the same split labels. [Behavioral curves](/home/matt/Documents/EXPERIMENTS/contextProjectData/cross_mouse_analysis/context_switch_heldout/context_switch_heldout_2026-12-16_081947/figures/heldout_figures_2026-12-16_082016/behavioral_curves.png) and [paired differences](/home/matt/Documents/EXPERIMENTS/contextProjectData/cross_mouse_analysis/context_switch_heldout/context_switch_heldout_2026-12-16_081947/figures/heldout_figures_2026-12-16_082016/effect_estimates.png)
+
+| Analysis | Previous-side choice | Accuracy after the first correct choice |
+| --- | ---: | ---: |
+| Whole-session reference | -14.06 | +5.11 |
+| Five-fold shared | -14.78 | +4.80 |
+| **Five-fold held-out** | **-12.63** | **+3.83** |
+| Ten-fold shared | -14.92 | +4.20 |
+| Ten-fold held-out | -13.33 | +3.58 |
+| Chronological, first half (shared) | -17.93 | +3.41 |
+| Chronological, second half (held-out) | -11.37 | +2.53 |
+
+**Previous-side choice.** The five-fold held-out average was -12.63 points (pointwise 95% CI -17.70 to -7.57, paired t Holm p = .00202, exact Wilcoxon Holm p = .0195). The difference appeared at choices 2-4. At the first choice it was +0.67 points (paired t Holm p = .633). The ten-fold and chronological held-out averages had primary adjusted p-values of .00253 and .00489. [Split inference table](/home/matt/Documents/EXPERIMENTS/contextProjectData/cross_mouse_analysis/context_switch_heldout/context_switch_heldout_2026-12-16_081947/split_inference.csv)
+
+**Accuracy.** The five-fold held-out average was +3.83 points (pointwise 95% CI +1.21 to +6.45, paired t Holm p = .0489, exact Wilcoxon Holm p = .0977). The ten-fold and chronological held-out averages remained positive, with primary adjusted p-values of .0700 and 1.00. The evidence for the accuracy increase varies with the test and the split design. [Split inference table](/home/matt/Documents/EXPERIMENTS/contextProjectData/cross_mouse_analysis/context_switch_heldout/context_switch_heldout_2026-12-16_081947/split_inference.csv)
+
+The persistence association extends to blocks excluded from fitting and tuning the split label. The persistence denominator still selects blocks that have reached each choice without switching. The label cutoffs were calibrated on this cohort, and adjacent blocks can be correlated. These results describe exploratory within-cohort associations.
+
+## Robustness of the performance-group comparisons
+
+The December 16 descriptive checks used saved counts and labels to examine mouse influence, shared and held-out support, incomplete blocks and label stability. The checks kept `fitted_primary`, the block assignments and the [coverage rules](#coverage-and-inference) fixed. The four-session omission recomputed only the estimates and their supporting observations. [Robustness report](/home/matt/Documents/EXPERIMENTS/contextProjectData/cross_mouse_analysis/context_switch_heldout/context_switch_robustness_2026-12-16_083901/SUMMARY.md)
+
+### Does any one mouse drive the effect?
+
+Remove one contributing mouse at a time and average the remaining mouse differences. For five folds, remove the mouse's entire fold-averaged value. Keep all fits and labels fixed. Repeat for recorded order in session positions. The check requires at least two paired mice.
+
+The report compared each nine-mouse mean with the means obtained by leaving out one mouse at a time. [Mouse influence summary](/home/matt/Documents/EXPERIMENTS/contextProjectData/cross_mouse_analysis/context_switch_heldout/context_switch_robustness_2026-12-16_083901/influence_summary.csv)
+
+| Comparison | All nine mice | Lowest mean after omission | Highest mean after omission |
+| --- | ---: | ---: | ---: |
+| Whole-session four-choice persistence (percentage points) | -14.06 | -15.37 without CT016 | -12.55 without CT024 |
+| Five-fold held-out four-choice persistence (percentage points) | -12.63 | -13.85 without CT016 | -11.28 without CT024 |
+| Whole-session four-choice accuracy (percentage points) | +5.11 | +4.61 without CT021 | +6.01 without CT017 |
+| Five-fold held-out four-choice accuracy (percentage points) | +3.83 | +3.42 without CT021 | +4.71 without CT017 |
+| Recorded order (session positions) | +9.17 | +8.625 without CT017 | +9.50 without CT023 |
+
+All five means kept their direction. Across the individual choices, the only change to or across zero was for the small first-choice difference in five-fold held-out persistence. These ranges describe the influence of individual mice. The [omission table](/home/matt/Documents/EXPERIMENTS/contextProjectData/cross_mouse_analysis/context_switch_heldout/context_switch_robustness_2026-12-16_083901/influence_omissions.csv) records the full estimate, paired count and each reduced mean.
+
+### Do the same observations support each comparison?
+
+Reuse the [session support summary](../src/Rcode/plot_tts_session_classification.R), choice counts and fold coverage. For each mouse and group, show distinct contributing sessions, blocks per position and supported folds. Highlight estimates based on a single session or a single block and show retention alongside persistence. Keep support per fold separate from counts of distinct sessions, since a session can recur and change labels across folds.
+
+**Check IDs first.** For each outcome and contrast, compare paired mouse IDs across designs. Within each design, compare shared and held-out mouse IDs and, for each mouse, supported fold IDs. Check the four-choice average using complete folds. Equal counts can conceal different IDs. Fold numbers have no common meaning across five and ten folds.
+
+**Calculate matched estimates only if IDs differ.** When membership agrees, record that and stop. For affected contrasts, retain both original estimates and show the means restricted to common mice. If the shared and held-out folds differ, first average each mouse over the intersection of supported folds, still requiring 3 of 5 or 5 of 10. Report lost mice and mark an empty comparison unavailable. Even matched mice and folds can draw on different sessions or blocks.
+
+In the December 16 report, paired support agreed in all 90 membership checks, so the report used the original estimates throughout. Even at choice 4, every paired mouse-fold in the primary held-out design had at least three contributing sessions per criterion group for each outcome. [Membership checks](/home/matt/Documents/EXPERIMENTS/contextProjectData/cross_mouse_analysis/context_switch_heldout/context_switch_robustness_2026-12-16_083901/membership.csv) and [support table](/home/matt/Documents/EXPERIMENTS/contextProjectData/cross_mouse_analysis/context_switch_heldout/context_switch_robustness_2026-12-16_083901/support.csv)
+
+### Could incomplete blocks change the picture?
+
+In the frozen cohort, **84 of 154 blocks with invalid TTS were final blocks**. The other 70 came from the first two recorded sessions of two mice. Trial detail showed no valid correct choice before block end in any of the 70. A fit based on observed switches alone could make a session with many unfinished switches appear faster.
+
+| Mouse | Session in 2026 | Nonfinal blocks with invalid TTS | Whole-session criterion |
+| --- | --- | ---: | --- |
+| CT016 | April 17 | 21 | Unmet |
+| CT016 | April 20 | 15 | Met |
+| CT017 | April 16 | 19 | Unmet |
+| CT017 | April 17 | 15 | Unmet |
+
+All four sessions remained in the main analysis. A separate descriptive check used saved counts and labels to recompute the whole-session and both five-fold comparisons after omitting all four. Every comparison retained nine paired mice and both five-fold portions retained all 45 mouse-folds per contrast. The held-out four-choice average moved from -12.63 to -12.74 percentage points for persistence and from +3.83 to +4.29 for accuracy. The omission also removes early exposure, so missing TTS and early exposure both matter when interpreting these changes. [Session omission table](/home/matt/Documents/EXPERIMENTS/contextProjectData/cross_mouse_analysis/context_switch_heldout/context_switch_robustness_2026-12-16_083901/omissions.csv)
+
+The [block audit](/home/matt/Documents/EXPERIMENTS/contextProjectData/cross_mouse_analysis/context_switch_heldout/context_switch_robustness_2026-12-16_083901/block_audit.csv) records counts and denominators by mouse and group. It counts each block once per outcome and reason, with separate counts by choice position where applicable.
+
+| Outcome | What to distinguish |
+| --- | --- |
+| TTS | Separate the opening block from missing or invalid TTS in later blocks. Identify final blocks by the original session boundary. Position alone cannot explain why a block ended. |
+| Persistence | Count actual context changes excluded for no switch, a preceding no-choice trial or a preceding manual reward. |
+| Accuracy | Separate blocks with no valid correct choice from anchored blocks ending before a later choice. |
+
+### How stable are the session labels?
+
+For each session, separately for five and ten folds, report counts of met, unmet and unavailable fits. Show the fraction met among valid fits, agreement with the whole-session label and which of the three conditions changed when labels differed. If all fits are unavailable, leave the fraction undefined. Show the chronological label separately. Summarize how many sessions have both labels across valid folds by mouse.
+
+In five folds, 65 of 216 sessions received both labels across valid fits, and 965 of 1,077 valid labels agreed with the whole-session label. In ten folds, 54 of 216 sessions received both labels, and 1,988 of 2,160 labels agreed. For the chronological comparison, 174 of 210 valid labels agreed. [Label stability table](/home/matt/Documents/EXPERIMENTS/contextProjectData/cross_mouse_analysis/context_switch_heldout/context_switch_robustness_2026-12-16_083901/label_stability.csv) and [changed conditions](/home/matt/Documents/EXPERIMENTS/contextProjectData/cross_mouse_analysis/context_switch_heldout/context_switch_robustness_2026-12-16_083901/label_changes.csv)
+
+The fits share much of their input, so the fraction meeting criterion describes sensitivity to the split. The comparisons use the actual split labels. [Disagreement across the seven alternative rules](#the-seven-implemented-rules) concerns a separate source of variation. Further resampling and restricting the comparison to stable sessions remain deferred.
+
+## Technical reference
+
+### Statistical methods and column key
+
+For each row, D is the set of paired mouse differences for that choice or the four-choice average. The mean and pointwise 95% t interval are in percentage points. Paired Cohen's `d_z = mean(D) / sample_SD(D)`. The following columns belong to the [choice inference table](#results-by-choice). The historical sign test remains available for comparison with the December 14 analysis.
+
+| Test | What does it ask? | Raw p | Holm p | Ordinary Bonferroni p |
+| --- | --- | --- | --- | --- |
+| Primary paired t | Is the mean mouse difference distinguishable from zero? | `p_t_raw` | **`p_t_holm`** | `p_t_bonferroni` |
+| Secondary exact Wilcoxon signed-rank | Are the signs and ranks of the differences compatible with symmetry around zero? | `p_wilcoxon_raw` | `p_wilcoxon_holm` | `p_wilcoxon_bonferroni` |
+| Historical exact sign | Among nonzero differences, are the two directions equally likely? | `p_raw` | `p_holm` | Unreported |
+
+All tests are two-sided. The paired t-test is a one-sample t-test on D with n - 1 degrees of freedom. Its interpretation and the interval assume independent mice and approximately normal mouse differences. With nine mice, inspect the [individual differences](/home/matt/Documents/EXPERIMENTS/contextProjectData/cross_mouse_analysis/context_switch_choice_comparison/context_switch_choice_comparison_2026-12-15_114539/figures/paired_mouse_differences.png) for unusually influential observations. Wilcoxon uses ranks of absolute differences, while the sign test ignores their sizes.
+
+**Recorded order** uses the same paired methods on shifts in session positions. Its single contrast forms a family of one, so raw, Holm and Bonferroni p-values agree within method. The sign and signed-rank tests use exact zero for order. The historical sign p-value is `p_value`.
+
+#### Why can different choices have the same adjusted p-value?
+
+Adjust each method separately for persistence and accuracy. Each outcome has a **family of five** comparisons, choices 1-4 and their average. An untestable row stays missing and still counts toward five.
+
+For the paired t-test of accuracy, sort the five raw p-values from smallest to largest. Multiply them in order by 5, 4, 3, 2 and 1. At each step keep the largest product seen so far, capped at 1. Return the adjusted values to their original rows.
+
+| Accuracy contrast in sorted order | Raw p | Multiplier | Product | Holm p |
+| --- | ---: | ---: | ---: | ---: |
+| Average | 0.004079 | 5 | 0.020397 | 0.020397 |
+| Choice 1 | 0.013322 | 4 | 0.053290 | 0.053290 |
+| Choice 4 | 0.014012 | 3 | 0.042037 | 0.053290 |
+| Choice 3 | 0.018132 | 2 | 0.036265 | 0.053290 |
+| Choice 2 | 0.049531 | 1 | 0.049531 | 0.053290 |
+
+Choice 1 sets a value that none of the later products exceed. This explains the repeated 0.053290 despite different raw p-values. The secondary Bonferroni calculation multiplies **each raw p-value** by five and caps it at 1. Both corrections start from full-precision raw values. Only displayed values are rounded.
+
+#### Numerical rules for choice comparisons
+
+The t-test, interval and effect sizes retain all differences, including zeros. For sign and signed-rank calculations only, an absolute difference at or below `1e-12` percentage points counts as zero. Apply this tolerance to the final mouse contrast, after averaging when applicable. Count zeros as sign ties and omit them from ranking. Equal absolute differences receive their average rank. With no nonzero differences, both direction-based tests are unavailable. With fewer than two pairs or zero sample SD, the t-test, interval and `d_z` are unavailable. Keep estimable quantities and report method-specific failures, including when exact ranks cannot be tested. [Paired calculations](../src/Rcode/context_switch_paired_inference.R) and [choice aggregation](../src/Rcode/context_switch_choice_summaries.R)
+
+### Evidence for the TTS regression
+
+The mixed model predicts TTS for a new block in a known session. The independent session fits supply the features used to assign labels. See [three uses of cross-validation](#three-uses-of-cross-validation) for how those analyses relate to the behavioral comparison.
+
+#### Which blocks supplied the regression data?
 
 The historical `sac_tts_2026-11-08_195003_cohort` snapshot supplied **13,552 eligible blocks** across the same 216 sessions. Each row identifies a mouse, a unique session and an original block. The first block lacks a predecessor. Other exclusions include missing, nonfinite or negative TTS or previous reward count, and unknown correct side. The preceding block's rewards are determined before filtering. If block 6 drops out, block 7 still uses rewards from block 6.
 
@@ -170,11 +353,11 @@ The [block audit](../src/Rcode/tts_data.R) retains excluded rows. A missing firs
 
 The [December 9 source audit](context_switch_TTS_CV_plan.md) found changed checksums for all 216 source files. Re-preparing them changed five session audits and added two eligible blocks, both in CT016. The 13,552 shared rows agreed on TTS, reward count and side. Keeping the historical snapshot preserved comparability with the original model fits. Choice outcomes came from whole-session behavioral summaries for that roster, with their own eligibility rules.
 
-### Why use M3 for prediction?
+#### Why use M3 for prediction?
 
-The [original comparison](SAC_behavior_execution_log.md) favored M2 by BIC and M4 by AIC. To see how much the extra terms improved prediction, we compared [seven candidate formulas](tts_mixed_model_cv_handoff.md) on the same ten interleaved folds within each session (seed 0). Each round held out roughly one tenth of every session's blocks and fitted the models on the rest. The six Gaussian mixed models used maximum likelihood and predicted with the mouse and session effects available in each formula, estimated from training data. M5 was a pooled ordinary regression.
+BIC favored M2 and AIC favored M4 in the [original comparison](SAC_behavior_execution_log.md). We tested [seven formulas](tts_mixed_model_cv_handoff.md) on the same ten interleaved folds within each session (seed 0). Each round held out about one tenth of every session. The six Gaussian mixed models used maximum likelihood and predicted with the mouse and session effects in each formula estimated on training blocks. M5 was pooled ordinary regression.
 
-We calculated each session's mean squared error over its held-out blocks, averaged those errors equally across sessions, then took the square root. This root mean squared error (RMSE) is in choices. We also examined equal-mouse and pooled-block weighting. The folds share training data, so we evaluated the sizes and sources of gains without treating folds as independent replicates or setting a minimum gain in advance.
+For each session, we calculated mean squared error across held-out blocks. Taking the square root of the equally weighted session mean gave the primary root mean squared error (RMSE) in choices. We also weighted mice or blocks equally. Folds shared training data, so we examined the gains descriptively without a preset cutoff.
 
 - **Session differences mattered.** Adding session effects reduced RMSE from 4.773 choices (M5) to 4.209 (M1). Mean squared error improved in 179 sessions and all nine mice.
 - **Extra complexity yielded small overall gains.** All seven candidates predicted every eligible block. The six mixed models spanned only 0.00414 choices in primary RMSE. M4 scored best at 4.2057, but M4 and M7 had singular mouse-level covariance estimates in every fold. This limits interpretation of the separate mouse effects even when predictions are usable.
@@ -182,15 +365,15 @@ We calculated each session's mean squared error over its held-out blocks, averag
 
 M3 is `tts ~ nrew + side + (nrew + side | session)`. The intercept, reward slope and side offset can vary together across sessions. Within a session both sides share a slope. M2 also allows the slope difference between sides to vary across sessions. The evidence supports retaining that interaction for session characterization without requiring it for the primary label.
 
-### Why prediction and classification can disagree
+#### Why prediction and classification can disagree
 
 Consider two hypothetical fitted lines, `2.0 + 0.4 * nrew` and `1.2 + 0.6 * nrew`. Both predict 3.6 choices at four previous rewards. At five rewards their predictions are 4.0 and 4.2. If most observations lie there, the lines can predict similarly even though only the first slope passes. A wider reward range helps distinguish slopes, and observations near zero give direct evidence about the intercept.
 
 Mixed models borrow information across sessions. That can improve prediction for a sparse session while making its slope reflect other sessions' data. The independent elastic net also shrinks coefficients, this time through its penalty. Neither a low prediction error nor a fitted slope near zero establishes how precisely a session meets the cutoffs.
 
-### Single-session additive and interaction fits
+#### Single-session additive and interaction fits
 
-Both [session fits](../src/Rcode/tts_criterion.R) used the same eligible blocks and saved tuning folds, standardized predictors, right as the reference side and elastic-net mixing parameter `alpha = 0.5`. Each formula selected its own penalty. The comparison describes what changes when switching between separately tuned formulas. Adding the interaction can also change the selected penalty and the other coefficients.
+The [session fits](../src/Rcode/tts_criterion.R) shared eligible blocks, saved tuning folds, standardized predictors, a right-side reference and elastic-net mixing parameter `alpha = 0.5`. Each formula selected its own penalty. Adding the interaction can change both the penalty and the other coefficients.
 
 - For the additive fit, write predicted TTS as `a + b * nrew + c * left`, where `left` is 1 for a left-correct block and 0 otherwise. Then `B = b` and `A = a + c/2`. Residuals are observed minus fitted TTS on those same blocks. Their IQR describes within-session spread around the fit.
 - The interaction fit adds `e * nrew * left`. Its slopes are b on the right and b + e on the left. The equal-side slope is `b + e/2` (`average_reward_slope`). The saved `reward_slope` alone gives the right slope. In 29 of the 189 interaction fits passing the mean-slope condition at `lambda.min`, at least one side reached or exceeded 0.5 in absolute value. Side-specific estimates and reward ranges help interpret that average.
@@ -199,15 +382,15 @@ At `lambda.min`, switching formulas changed slope status in six sessions. The me
 
 Changing the penalty mattered more. The `lambda.1se` rule takes the largest penalty with CV error within one estimated standard error of the minimum. With stronger shrinkage, additive slope passes rose from 187 to 212 and interaction passes from 189 to 212. All changes were toward passing. We chose the simpler additive fit at `lambda.min` to reduce this tendency. [Estimator comparison and session examples](context_switch_criterion_plan.md#implementation-ledger)
 
-## Stage 3A - Session classification and training history
+### Stage 3A - Session classification and training history
 
-### Why use residual IQR?
+#### Why use residual IQR?
 
 The original expert examples used an intercept and residual SD near two choices. The session SD distribution showed no obvious boundary. SD gives unusually long switches considerable influence. Residual IQR captures the width of the middle half of deviations after accounting for side and reward history. A complementary measure asks how often the observed delay exceeds five choices, regardless of the fitted prediction.
 
 In blinded review, two borderline sessions had residual IQRs of 3.02 and 3.18 choices despite SDs of 4.92 and 3.22. Two sessions judged acceptable, CT024 June 11 and CT017 May 17, had IQRs of 2.00 and 2.13. CT017 had six slow switches in 30 blocks and would fail both percentage limits. These judgments motivated the working thresholds. They provide calibration examples from this cohort, with no claim of a natural biological boundary.
 
-### The seven implemented rules
+#### The seven implemented rules
 
 All seven use the same eligible blocks and fitted additive slope. Only **`fitted_primary`** supplied the choice and recorded-order comparisons. A session must pass every condition in its row. The slope column gives a limit on the absolute value of B in choices per reward. Location and IQR are in choices.
 
@@ -229,7 +412,7 @@ A slow switch takes **six or more** behavioral choices before the first correct 
 
 The [characterization report](/home/matt/Documents/EXPERIMENTS/contextProjectData/cross_mouse_analysis/tts_session_classification/tts_session_classification_2026-12-14_201957/figures/tts_session_classification_2026-12-14_201958/SUMMARY.md) covers continuous features, failed conditions, reward and side support, rule transitions and recorded exposure. Separation on the defining features is expected by construction. Their paired differences are descriptive. The tables also retain residual SD and unscaled median absolute deviation (MAD) for observed TTS and residuals. For either series x, raw MAD is `median(abs(x - median(x)))`.
 
-## How the underlying counts were verified
+### How the underlying counts were verified
 
 The [trial definitions](../src/behavior_analysis/switch_persistence.py) and [collector](../src/Rcode/context_switch_choice_counts.R) retain combined counts alongside both switch directions for persistence and both correct sides for accuracy. Before trimming the window, the collector checks that directional counts sum to the combined counts, that persistence blocks reaching the next position equal current stays, and that accuracy support never increases from the anchor.
 
@@ -237,79 +420,11 @@ Gaps, suspect counts and omitted accuracy positions through choice 4 trigger [tr
 
 Independent reconstruction matched all 258 included accuracy rows for the 62-block CT024 pilot. Across the cohort, trial detail reproduced all 5,832 count cells, including 13 with zero contributing blocks. The December 15 reports preserved all 90 mouse differences and nine recorded-order shifts. See the [collection and classification record](context_switch_stage3a_plan.md) and [paired inference checks](context_switch_paired_inference_plan.md#implementation-ledger).
 
-## Open questions
+### Coverage before refitting
 
-### Order of remaining work
+**December 15, 2026 feasibility check.** The [frozen roster and block audit](context_switch_TTS_CV_plan.md) matched their recorded checksums. We applied the split-specific input checks and used the existing whole-session labels to project group coverage before refitting.
 
-Keep the `fitted_primary` version 1 rule fixed through steps 1-4. Preserve the whole-session results above as the reference. The held-out design below distinguishes agreed choices from proposals and open decisions.
-
-1. **Check for circularity.** Run contiguous five-fold and ten-fold CV once each, plus a separate first-half versus second-half split. The optional simulation is deferred.
-2. **Check robustness.** Inspect the group differences with each mouse left out in turn. Review sessions per group, contributing blocks at later choices, missing TTS and exclusion patterns by mouse and group. Decide separately whether resampling within sessions would help quantify label uncertainty.
-3. **Investigate engagement.** Start with choice latency. Candidate summaries include the session median and IQR, changes over a session and timing around switches and first correct choices. Review no-choice and manual-reward rates alongside latency because a mouse that responds less often can still appear fast on completed choices. Define valid trials, timing, aggregation and any tests before comparing groups.
-4. **Consolidate reporting.** Bring together session features, exposure, individual and cohort curves, retention, paired effects, uncertainty, test results and sensitivity checks. Ensure that each result identifies its rule, block selection and contributing mice, sessions and blocks.
-5. **Compare performance criteria last.** The seven sets of labels already exist. Once the analyses above are ready, vary the rule while holding the data, block assignments, outcome definitions and weighting fixed. Compare changes in group membership, paired support, effect sizes, intervals, exposure and engagement. Show which conclusions persist across rules. Keep the primary reference even if another rule gives a smaller p-value.
-
-### Circularity and held-out blocks
-
-**Question.** If a session meets the criterion on one set of blocks, does the same mouse also behave differently on other blocks from that session? The whole-session comparison describes the sessions selected by the rule. The held-out comparison asks whether that distinction extends beyond the observations used to assign it.
-
-#### Agreed split designs
-
-Assign original recorded blocks from the frozen audit before applying the eligibility rules for TTS, persistence or accuracy. Call the blocks used to estimate performance the **classification set** and those reserved to measure behavior the **held-out set**. Use the same assignment for both outcomes. For reproducibility, number the N recorded blocks from 1 in their original order and end stretch j at `floor(j * N / K)`. For the chronological comparison, put the first `floor(N / 2)` blocks in the classification set. Preserve original block IDs for all joins.
-
-| Design | Assignment | Scientific question |
-| --- | --- | --- |
-| Primary held-out analysis, five folds | Divide each session into five roughly equal stretches of consecutive blocks in chronological order. Hold out each stretch in turn, using about 80% of the session for classification and 20% for evaluation. | Does the distinction extend to a stretch of the session excluded from classification? |
-| Sensitivity comparison, ten folds | Repeat the procedure with ten contiguous stretches, using about 90% for classification and 10% for evaluation. | How do the estimates change with more data for classification and fewer observations per evaluation fold? |
-| Chronological comparison | Classify on the first half and evaluate on the second half. For CT024 on June 9, this gives 31 recorded blocks per half before exclusions. This fixed split gives one comparison. | Does earlier performance predict later behavior? Warm-up, fatigue or changes in motivation can affect this result. |
-
-Report all three designs separately alongside the whole-session reference. Compare classification stability, paired mouse coverage and estimated differences. Give particular attention to support at choices 1-3. Keep the design simple even if choice 4 is less precise.
-
-**Keep the rule fixed and re-estimate the label.** For each session and split, tune and fit the same additive elastic net using only eligible classification blocks. Require at least ten eligible blocks after boundary exclusions and form ten inner tuning folds within that set. Retain the [existing fit checks](../src/Rcode/tts_criterion.R) for variation in TTS, both sides and variation in reward count within at least one side. Recompute B, A and residual IQR and apply the unchanged `fitted_primary` cutoffs. Reusing a whole-session fit, penalty or label would let held-out behavior influence classification. Record failed or unsupported fits as unavailable with reasons. The ten-block minimum applies only to this held-out analysis.
-
-**Preserve the reward history.** If held-out block 20 precedes classification block 21, the reward predictor for block 21 comes from block 20. Omit block 21 from the classification fit. Never replace its predictor with the rewards from an earlier retained block. Check every such boundary using original block IDs. The first-half classification design avoids this path automatically. Behavior in nearby blocks can still be correlated.
-
-**Measure behavior on the assigned blocks.** Select the original trial-detail rows, retain the true context at each boundary and apply the existing outcome-specific inclusion rules. A block with missing TTS can still supply a choice outcome. Keep the accuracy anchor, retention and equal session and paired mouse weighting.
-
-**Choice 4 in the held-out analysis.** Retain it where supported and show contributing blocks, sessions, folds and paired mice. Interpret sparse estimates cautiously. In the 216 whole sessions, median contributing blocks fell from 32.5 at choice 3 to 23 at choice 4 for persistence and from 38.5 to 33 for accuracy. These counts precede splitting. Missing choice 4 never removes a valid choice 1-3 estimate. If coverage makes choice 4 impractical for an outcome, omit that held-out contrast and its four-choice average together. Keep the whole-session reference unchanged.
-
-#### Averaging the held-out comparisons
-
-**Run the group comparison separately in each outer fold, then average each mouse's differences across folds within that design.** Each recorded block is assigned to evaluation once in the five-fold analysis and once in the ten-fold analysis. The inner folds used to tune the elastic net stay within the classification set.
-
-1. **Within a fold**, assign each session one label from its classification blocks, or mark it unavailable. A session can change labels between folds. Use the held-out blocks to calculate session proportions, average sessions equally within each mouse and group, then subtract unmet from met in percentage points.
-2. **Within a mouse and fold**, calculate each choice difference only where both groups contribute. A missing choice leaves that contrast unavailable. Calculate the four-choice average only when all four differences are available for that mouse in that fold.
-3. **Across folds**, average each mouse's available differences separately for each outcome and contrast, giving each contributing fold equal weight. For example, if a mouse's choice-4 differences are -8 points, unavailable, -14, -10 and -12 points, its mean is -11 points from four of five folds, subject to the coverage rule below. Keep the contributing fold counts and block support visible. A sparse fold has as much weight as a well-supported one.
-
-Each design contributes one difference per mouse per contrast to any cohort test. For the chronological comparison this is the single second-half difference. The two K-fold designs each give their own fold average. The designs reuse the same mice and blocks. Keep their estimates and p-values separate.
-
-#### Shared-block diagnostic
-
-Include the shared-block diagnostic for each of the three split designs. All rows compare criterion-met with criterion-unmet sessions within mouse. The last two use exactly the same label for each session in a given split.
-
-| Comparison | Blocks used to assign labels | Blocks used to measure choices |
-| --- | --- | --- |
-| Existing whole-session reference | Full session | Full session |
-| Shared-block diagnostic | Classification set | Classification set |
-| Held-out comparison | Classification set | Held-out set |
-
-In a five-fold split of 60 recorded blocks, one fold could assign 48 to classification and hold out 12. After the exclusions above, the fit assigns one label. The shared-block diagnostic measures choices on the classification portion. The held-out comparison measures choices on the other 12 blocks. Both use the same outcome definitions, so each contributes only the blocks eligible for that outcome.
-
-Comparing the whole-session and held-out results changes both the evidence determining the labels and the observations being scored. The shared-block diagnostic keeps the labels fixed while changing which observations are scored. Show paired mouse and session coverage in both sets. A smaller held-out difference could reflect shared-event selection, differences in which blocks or sessions contribute, or changes in behavior over time. Subtracting the estimates cannot isolate the amount of circularity.
-
-#### Coverage and inference
-
-Apply the same coverage rules separately to shared and held-out results, for each outcome and contrast.
-
-- **Session.** One contributing block suffices for a choice proportion. Zero blocks leave that position undefined.
-- **Mouse within a fold.** Require at least one supported session in each group at that position. The four-choice average needs all four paired positions within that fold.
-- **Mouse across folds.** Require at least half of the planned folds, rounded up (3 of 5 or 5 of 10). Count complete folds separately for the four-choice average. For the chronological comparison require support in the single split. Report missing contrasts with reasons.
-
-Use the [existing mouse-level inference](#how-to-read-the-inference-table) for each comparison. Report the mean difference in percentage points, pointwise 95% t interval, paired Cohen's `d_z`, paired t and exact Wilcoxon signed-rank results with raw, Holm and ordinary Bonferroni p-values. Retain the two five-contrast families separately for each method and analysis, including untestable positions in the planned family size. Five-fold held-out results lead the interpretation. Ten-fold, chronological and shared-block results assess sensitivity. There is no adjustment across designs and no selection of a preferred result by p-value.
-
-#### Coverage check before refitting, December 15, 2026
-
-The [frozen roster and block audit](context_switch_TTS_CV_plan.md) matched their recorded checksums. The table counts session splits after excluding ineligible TTS rows and the classification row immediately following a held-out stretch where applicable. The last two columns count otherwise eligible splits with no held-out block at choice 4.
+In whole sessions, the median number of contributing blocks fell from 32.5 at choice 3 to 23 at choice 4 for persistence, and from 38.5 to 33 for accuracy. A shorter held-out stretch can contain no blocks that reach choice 4. The table counts **session splits**. The last two columns count splits that passed the classification input checks but had no held-out observations at choice 4 for that outcome.
 
 | Design | Classification sets passing input checks | Median eligible classification blocks | No persistence at choice 4 | No accuracy at choice 4 |
 | --- | ---: | ---: | ---: | ---: |
@@ -317,17 +432,26 @@ The [frozen roster and block audit](context_switch_TTS_CV_plan.md) matched their
 | Ten folds | 2,160 / 2,160 | 56 | 270 | 75 |
 | First half vs second half | 211 / 216 | 31 | 1 | 0 |
 
-Only the ten-block minimum excluded sets. The three five-fold losses all occurred in CT021 on May 21 (folds 2-4, nine blocks each). The distribution of usable blocks matters more than the count of empty session splits alone. Using whole-session labels solely to project group coverage, all nine mice had both groups represented at every position in every fold of each design, including choice 4. No models were refitted for this check.
+- **Insufficient input for a fit.** Only the ten-row minimum excluded splits after eligibility and reward-history checks. All three five-fold losses were CT021 on May 21, folds 2-4, with nine eligible rows each.
+- **No contributing blocks.** In 270 ten-fold session splits, no held-out block reached persistence choice 4. Each such split leaves that session's choice-4 proportion undefined. Another session from the same mouse and group can still supply the estimate for that fold.
+- **Paired support.** With whole-session labels, every mouse had both groups at every position for both outcomes. Shared and held-out membership matched in 45/45 five-fold and 90/90 ten-fold mouse-by-fold combinations and 9/9 chronological comparisons per position. Omitting the four early sessions left membership unchanged. This preview found no need for matched estimates.
 
 Trial detail reproduced the saved combined denominators for choices 1-4. Three sessions had an extra final block outside the frozen audit (CT016 May 10, CT024 May 25 and June 3). None supplied an eligible choice for either outcome. Keep the frozen boundaries and log those differences. Reconcile any unmatched contributing block before scoring.
 
-**Implementation acceptance.** Reproduce the counts above, then recheck coverage with the actual split-specific fits and labels before interpreting group differences. Report fit failures, changes from whole-session labels, contributing sessions per group, supported folds per mouse and final paired mice for each contrast. Check shared and held-out support separately. Explain any loss of paired mice and review the thresholds if support is poor. Keep the original cutoffs and never substitute whole-session labels for unavailable fits.
+**December 16, 2026 verification.** The runner reproduced the pre-fit counts above and saved 3,456 split labels and 60 split inference rows. The final counts of successful fits were 1,077 for five folds, 2,160 for ten folds and 210 for the chronological split. The chronological count was one below the input preview. Holding out the sole nonzero TTS row in an inner fold left a constant training response for CT017 on April 16. The fit was recorded as unavailable. The [membership check](#do-the-same-observations-support-each-comparison) using actual split-specific labels confirmed the projected mouse and fold support. [Saved split labels](/home/matt/Documents/EXPERIMENTS/contextProjectData/cross_mouse_analysis/context_switch_heldout/context_switch_heldout_2026-12-16_081947/split_labels.csv)
 
-#### Optional add-on, deferred
+## Order of remaining work
 
-A stationary-performance simulation could illustrate how shared events alone produce apparent separation. Draw two independent sets of block records per mock session from one fixed distribution per mouse. Keep each block's reward history, side, TTS and choice sequence together. Refit and classify on the first set, then compare group differences on that set and the second set over repeated draws. Shuffling finished labels would remove the link being studied. Independent draws lose the original task sequence and serial dependence, so the exercise cannot estimate the actual bias in this cohort. It is outside the planned held-out analysis.
+The [held-out comparison](#circularity-and-held-out-blocks) and [descriptive robustness checks](#robustness-of-the-performance-group-comparisons) are complete. Use `fitted_primary` version 1 and the whole-session reference for the remaining primary analyses.
 
-### Other deferred questions
+1. **Investigate engagement.** Start with choice latency. Consider the median and IQR, within-session changes and timing around switches and first correct choices. Check no-choice and manual-reward rates since a mouse may respond quickly but rarely. Define valid trials, timing, aggregation and tests before comparing groups.
+2. **Consolidate reporting.** Bring together session features, exposure, individual and cohort curves, retention, paired estimates, intervals, tests and sensitivity checks. Identify the rule, block selection and contributing mice, sessions and blocks for each result.
+3. **Compare performance criteria last.** Vary the [seven rules](#the-seven-implemented-rules) while holding data, block assignments, outcome definitions and weights fixed. Compare membership, paired support, effects, intervals, exposure and engagement. Keep the primary reference regardless of p-values.
 
+## Open questions
+
+These topics remain deferred following the held-out comparison.
+
+- **Optional stationary-performance simulation.** This could illustrate how shared events alone produce apparent separation. Draw two independent sets of block records per mock session from one fixed distribution per mouse. Keep each block's reward history, side, TTS and choice sequence together. Refit and classify on the first set, then compare group differences on that set and the second set over repeated draws. Shuffling finished labels would remove the link being studied. Independent draws lose the original task sequence and serial dependence, so the exercise cannot estimate the actual bias in this cohort.
 - **Estimator sensitivity.** Earlier comparisons with session-conditional M3 found only two or three label changes at each tested SD ceiling. Agreement under the current IQR rule is still open. A pooled fit could link mice's labels and compromise independence of their contrasts. MAD cutoffs and interaction sensitivity to swapping the reference side also remain deferred.
 - **Mixed-model prediction.** Buffered CV may never be needed. In the interleaved design, the training block following a held-out block can use its rewards. Holding out contiguous stretches reduces such overlap. Omitting the adjacent original training block on each side also separates boundary information. This addresses a different question from the held-out behavioral comparison and is not a prerequisite for it. WAIC remains deferred.
