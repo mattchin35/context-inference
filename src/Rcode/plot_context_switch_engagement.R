@@ -294,15 +294,16 @@ plot_context_switch_engagement <- function(run_dir) {
   paths
 }
 
-# Input: saved session selections keyed by mouse, session, selection and label.
-# Returns one point per finite all-choice session median and one median and
-# type-7 quartile summary per mouse and label. Latencies are seconds and plot_y
-# is an offset row coordinate. Singleton groups have unavailable quartiles.
-engagement_session_cloud_data <- function(selections) {
-  keep <- selections$selection == "all_choices" & is.finite(selections$median_s) &
+# Inputs: saved session selections keyed by mouse, session, selection and
+# label, plus one selection ID. Returns one point per finite session median
+# and one median and type-7 quartile summary per mouse and label. Latencies
+# are seconds and plot_y is an offset row coordinate. Singleton groups have
+# unavailable quartiles.
+engagement_session_cloud_data <- function(selections, selection = "all_choices") {
+  keep <- selections$selection == selection & is.finite(selections$median_s) &
     selections$label %in% choice_labels
   points <- selections[which(keep), c("mouse", "session", "label", "median_s"), drop = FALSE]
-  if (!nrow(points)) stop("No all-choice session medians are available.", call. = FALSE)
+  if (!nrow(points)) stop("No session medians are available for ", selection, ".", call. = FALSE)
   mice <- sort(unique(points$mouse))
   points$plot_y <- match(points$mouse, mice) + ifelse(points$label == "criterion-met", 0.18, -0.18)
 
@@ -318,15 +319,43 @@ engagement_session_cloud_data <- function(selections) {
   list(points = points, groups = groups, mice = mice)
 }
 
-# Input: one completed engagement run directory. Writes a light-background PNG
-# showing session median latencies in seconds and returns its absolute path.
+# Input: one completed engagement run directory. Writes the all-choice session
+# median latency PNG in seconds and returns its absolute path.
 plot_context_switch_engagement_session_cloud <- function(run_dir) {
   run <- read_engagement_report_run(run_dir)
-  data <- engagement_session_cloud_data(run$tables$session_selections)
+  path <- file.path(run$run_dir, "engagement_session_latency_cloud.png")
+  render_engagement_session_cloud(run$tables$session_selections, "all_choices", path)
+}
+
+# Input: one completed engagement run directory. Writes session median
+# latency PNGs for the eight additional selections and returns absolute paths
+# named by selection ID. All plots use seconds.
+plot_context_switch_engagement_session_clouds <- function(run_dir) {
+  run <- read_engagement_report_run(run_dir)
+  selections <- setdiff(names(engagement_report_selections), "all_choices")
+  filenames <- paste0("engagement_session_latency_cloud_", selections, ".png")
+  paths <- stats::setNames(file.path(run$run_dir, filenames), selections)
+  for (selection in selections) {
+    paths[[selection]] <- render_engagement_session_cloud(
+      run$tables$session_selections, selection, paths[[selection]]
+    )
+  }
+  paths
+}
+
+# Inputs: loaded session selection data, one listed selection ID, and output
+# PNG path. Plots session medians and their group quartiles in seconds.
+# Returns the absolute path to the PNG.
+render_engagement_session_cloud <- function(selections, selection, path) {
+  data <- engagement_session_cloud_data(selections, selection)
   positive <- all(data$points$median_s > 0)
   x_scale <- if (positive) ggplot2::scale_x_log10() else ggplot2::scale_x_continuous()
   x_label <- if (positive) "Session median latency (seconds, log scale)" else "Session median latency (seconds)"
   colors <- stats::setNames(classification_group_colors[1:2], choice_labels)
+  title <- "Session choice latency by mouse"
+  if (selection != "all_choices") {
+    title <- paste0(title, " (", tolower(engagement_report_selections[[selection]]), ")")
+  }
 
   plot <- ggplot2::ggplot(data$points, ggplot2::aes(x = median_s, y = plot_y, color = label)) +
     ggplot2::geom_hline(yintercept = seq(0.5, length(data$mice) + 0.5, by = 1),
@@ -342,7 +371,7 @@ plot_context_switch_engagement_session_cloud <- function(run_dir) {
     ggplot2::scale_color_manual(values = colors, breaks = choice_labels,
                                 labels = c("Criterion met", "Criterion unmet")) +
     ggplot2::guides(color = ggplot2::guide_legend(override.aes = list(size = 2.7, alpha = 1))) +
-    ggplot2::labs(title = "Session choice latency by mouse",
+    ggplot2::labs(title = title,
                    subtitle = sprintf("%d sessions across %d mice", nrow(data$points), length(data$mice)),
                    x = x_label, y = NULL, color = NULL,
                    caption = paste("Each small dot is one session. Open circles show the median across sessions.",
@@ -350,7 +379,6 @@ plot_context_switch_engagement_session_cloud <- function(run_dir) {
                                    sep = "\n")) +
     classification_plot_theme() +
     ggplot2::theme(panel.grid.major.y = ggplot2::element_blank())
-  path <- file.path(run$run_dir, "engagement_session_latency_cloud.png")
   save_engagement_report_plot(plot, path, width = 10, height = 7)
 }
 
@@ -403,12 +431,17 @@ save_engagement_companion_table <- function(table, path) {
 
 if (sys.nframe() == 0L) {
   arguments <- commandArgs(TRUE)
-  session_cloud <- length(arguments) == 3L && identical(arguments[[3L]], "--session-cloud")
-  if ((!session_cloud && length(arguments) != 2L) || !identical(arguments[[1L]], "--run-dir")) {
-    stop("Usage: Rscript --vanilla src/Rcode/plot_context_switch_engagement.R --run-dir <completed-run> [--session-cloud]",
+  cloud_options <- c("--session-cloud", "--session-clouds")
+  if (!length(arguments) %in% c(2L, 3L) || !identical(arguments[[1L]], "--run-dir") ||
+      (length(arguments) == 3L && !arguments[[3L]] %in% cloud_options)) {
+    stop("Usage: Rscript --vanilla src/Rcode/plot_context_switch_engagement.R ",
+         "--run-dir <completed-run> [--session-cloud | --session-clouds]",
          call. = FALSE)
   }
-  if (session_cloud) {
-    print(plot_context_switch_engagement_session_cloud(arguments[[2L]]))
-  } else print(plot_context_switch_engagement(arguments[[2L]]))
+  result <- if (length(arguments) == 2L) {
+    plot_context_switch_engagement(arguments[[2L]])
+  } else if (identical(arguments[[3L]], "--session-cloud")) {
+    plot_context_switch_engagement_session_cloud(arguments[[2L]])
+  } else plot_context_switch_engagement_session_clouds(arguments[[2L]])
+  print(result)
 }
