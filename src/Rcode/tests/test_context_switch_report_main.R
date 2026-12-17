@@ -57,7 +57,7 @@ test_report_trial_strip <- function(module) {
 }
 
 # Input: main report module environment. Checks side-specific saved fit ranges,
-# coordinate multiplicity and the block label in reward/choice units.
+# coordinate multiplicity across both views and the highlighted block.
 # Returns invisibly.
 test_report_example_fit <- function(module) {
   rows <- data.frame(
@@ -99,6 +99,17 @@ test_report_example_fit <- function(module) {
   stopifnot(any(vapply(marks, function(layer) {
     any(layer$PANEL == left_panel & layer$x == 1 & grepl("^(block )?3$", layer$label, ignore.case = TRUE))
   }, logical(1))))
+
+  # A right-side block at the left-side highlight coordinate must add to its count.
+  combined_rows <- rbind(rows, transform(rows[1L, ], block_ix = 6L, side = "right"))
+  combined <- module$plot_report_example_fit(combined_rows, 3L, by_side = FALSE)
+  stopifnot(nrow(ggplot2::ggplot_build(combined)$layout$layout) == 1L,
+            sum(combined$data$n_blocks) == 6L,
+            combined$data$n_blocks[combined$data$nrew == 1L & combined$data$tts == 3L] == 3L)
+  combined_lines <- main_report_layers(combined, "GeomLine")[[1L]]
+  stopifnot(length(unique(combined_lines$group)) == 2L)
+  expect_main_values(sort(combined_lines$x), c(0, 1, 4, 5))
+  expect_main_values(combined_lines$y, rep(1.62, 4L))
 }
 
 # Input: main report module environment. Checks signed slopes in choices per

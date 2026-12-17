@@ -214,17 +214,23 @@ test_context_switch_report_render <- function() {
   report <- readLines(file.path(report_dir, "REPORT.md"), warn = FALSE)
   text <- paste(report, collapse = "\n")
 
-  expected_assets <- c("1A.png", "rmse_weightings.png", "session_rmse_by_model.png", "2A.png", "2B.png",
+  comparison_1bc <- report_section_text(text, "### 1B-C", "## Figure 2")
+  for (weighting in c("Equal session", "Pooled blocks", "Equal mouse")) {
+    report_expect(grepl(weighting, comparison_1bc, fixed = TRUE), paste("Missing CV weighting in Figure 1B-C", weighting))
+  }
+  expected_assets <- c("1A.png", "rmse_weightings.png", "session_rmse_by_model.png", "2A_combined.png", "2A.png", "2B.png",
     "3A.png", "4A.png", "4B.png", "choice_comparison_cohort.png", "paired_mouse_differences.png", "5C.png",
     "engagement_cohort_overview.png", "engagement_mouse_differences.png", "engagement_session_latency_cloud.png",
     "engagement_session_latency_cloud_after_omission.png", "engagement_session_latency_cloud_after_reward.png",
     "effect_estimates.png", "S1B.png", "behavioral_curves.png", "S2A.png")
   report_expect(identical(list.files(report_dir, pattern = "\\.png$"), sort(expected_assets)),
-    "The report must contain the planned 20 PNG assets.")
+    "The report must contain the planned PNG assets, including both views of Figure 2A.")
   links <- regmatches(text, gregexpr("!?\\[[^]]*\\]\\([^)]*\\)", text, perl = TRUE))[[1L]]
   image_links <- links[grepl("\\.png", links)]
   linked_assets <- sub("^.*\\(([^)]*\\.png)\\)$", "\\1", image_links)
   report_expect(identical(linked_assets, expected_assets), "Figure and companion image references must follow the planned order.")
+  report_expect(all(startsWith(image_links[linked_assets %in% c("2A_combined.png", "2A.png")], "![")),
+    "Figure 2A must embed both views for comparison.")
   report_expect(all(!grepl("(^|[<(])(/|[A-Za-z]:)", image_links)), "Report image links must be relative.")
   companions <- c("engagement_session_latency_cloud_after_omission.png", "engagement_session_latency_cloud_after_reward.png",
     "behavioral_curves.png")
