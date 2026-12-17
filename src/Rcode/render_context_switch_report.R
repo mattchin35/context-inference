@@ -20,8 +20,9 @@ report_renderer_dir <- dirname(report_renderer_file)
 source(file.path(report_renderer_dir, "plot_context_switch_report_main.R"), local = TRUE)
 source(file.path(report_renderer_dir, "plot_context_switch_report_support.R"), local = TRUE)
 source(file.path(report_renderer_dir, "plot_tts_session_order.R"), local = TRUE)
+source(file.path(report_renderer_dir, "plot_context_switch_engagement_overview.R"), local = TRUE)
 
-report_version <- "context_switch_report_v2"
+report_version <- "context_switch_report_v3"
 report_example_sessions <- c("CT024_2026-06-09_143852", "CT024_2026-06-01_155121")
 
 # Input: data_root path to contextProjectData. Returns fixed source paths keyed
@@ -83,7 +84,7 @@ report_source_inventory <- function(paths) {
     row("5B", file.path(paths$choice_figures, "paired_mouse_differences.png"), "plot_context_switch_choice_comparison.R", "paired_mouse_differences.png"),
     row("5C", file.path(paths$choice_run, "mouse_differences.csv"), "run_context_switch_choice_comparison.R"),
     row("5D", file.path(paths$choice_run, "inference.csv"), "infer_context_switch_choices"),
-    row("6A", file.path(paths$engagement_run, "engagement_cohort_overview.png"), "plot_context_switch_engagement.R", "engagement_cohort_overview.png"),
+    row("6A", file.path(paths$engagement_run, "mouse_differences.csv"), "engagement_mouse_differences"),
     row("6B", file.path(paths$engagement_run, "engagement_mouse_differences.png"), "plot_context_switch_engagement.R", "engagement_mouse_differences.png"),
     row("6C", file.path(paths$engagement_run, "engagement_session_latency_cloud.png"), "plot_context_switch_engagement.R", "engagement_session_latency_cloud.png"),
     row("6C", file.path(paths$engagement_run, "engagement_session_latency_cloud_after_omission.png"), "plot_context_switch_engagement.R", "engagement_session_latency_cloud_after_omission.png"),
@@ -168,6 +169,28 @@ report_format_ms <- function(seconds) {
   paste0(report_format_signed(seconds * 1000, 0L), " ms")
 }
 
+# Args: inference.csv data frame with the seven planned endpoints, their saved
+# families, and raw and planned Holm p-values for each method. Returns Markdown
+# rows comparing those p-values with a single seven-endpoint Holm correction.
+report_latency_holm_table <- function(inference) {
+  endpoints <- names(engagement_report_endpoints)
+  if (anyDuplicated(inference$endpoint) || !setequal(inference$endpoint, endpoints)) {
+    stop("Expected one inference.csv row for each of the seven Figure 6A endpoints.", call. = FALSE)
+  }
+  rows <- inference[match(endpoints, inference$endpoint), ]
+  if (!identical(rows$family, ifelse(endpoints == "overall_median", "primary", "secondary"))) {
+    stop("Unexpected latency correction families in inference.csv for Figure 6A.", call. = FALSE)
+  }
+  p_values <- cbind(rows$p_t_holm, stats::p.adjust(rows$p_t_raw, "holm", n = 7L),
+                    rows$p_wilcoxon_holm, stats::p.adjust(rows$p_wilcoxon_raw, "holm", n = 7L))
+  displayed <- matrix(sprintf("%.4f", p_values), nrow = nrow(rows))
+  displayed[is.finite(p_values) & p_values < .0001] <- "<0.0001"
+  displayed[is.na(p_values)] <- "unavailable"
+  report_markdown_table(c("Endpoint", "Paired t, planned", "Paired t, all seven",
+                          "Signed-rank, planned", "Signed-rank, all seven"),
+                        cbind(unname(engagement_report_endpoints[endpoints]), displayed))
+}
+
 # Inputs: existing contextProjectData directory and output-root path. Returns
 # the new report directory after writing figures, tables, links, script snapshots,
 # REPORT.md and run log. Saved latency values remain in seconds.
@@ -198,6 +221,7 @@ render_context_switch_report <- function(data_root, output_root) {
     order_cohort = report_read_csv(file.path(paths$session_order_figures, "cohort_comparison.csv"), "4B"),
     choice_differences = report_read_csv(file.path(paths$choice_run, "mouse_differences.csv"), "5C"),
     choice_inference = report_read_csv(file.path(paths$choice_run, "inference.csv"), "5D"),
+    latency_differences = report_read_csv(file.path(paths$engagement_run, "mouse_differences.csv"), "6A"),
     latency_inference = report_read_csv(file.path(paths$engagement_run, "inference.csv"), "6A-C"),
     latency_support = report_read_csv(file.path(paths$engagement_run, "support.csv"), "6A-C"),
     latency_counts = report_read_csv(file.path(paths$engagement_run, "session_counts.csv"), "6A-C"),
@@ -216,8 +240,12 @@ render_context_switch_report <- function(data_root, output_root) {
     "median_difference", "q1_difference", "q3_difference"), "4B", file.path(paths$session_order_figures, "cohort_comparison.csv"))
   report_require_columns(tables$choice_inference, c("outcome", "contrast", "n_paired", "mean_pp", "ci_lower_pp",
     "ci_upper_pp", "d_z", "p_t_holm", "p_wilcoxon_holm"), "5D", file.path(paths$choice_run, "inference.csv"))
-  report_require_columns(tables$latency_inference, c("endpoint", "n_paired", "mean_difference_s", "ci_lower_s", "ci_upper_s"),
+  report_require_columns(tables$latency_differences, c("mouse", "endpoint", "mean_met_s", "mean_unmet_s", "difference_s", "n_met", "n_unmet"),
+    "6A", file.path(paths$engagement_run, "mouse_differences.csv"))
+  report_require_columns(tables$latency_inference, c("endpoint", "family", "n_paired", "mean_difference_s",
+    "ci_lower_s", "ci_upper_s", "d_z", "p_t_raw", "p_t_holm", "p_wilcoxon_raw", "p_wilcoxon_holm"),
     "6A-C", file.path(paths$engagement_run, "inference.csv"))
+  latency_holm_table <- report_latency_holm_table(tables$latency_inference)
   report_require_columns(tables$latency_support, c("scope", "label", "endpoint", "measure", "n_mice", "n_sessions",
     "total_count", "median_count", "min_count", "max_count"), "6A-C", file.path(paths$engagement_run, "support.csv"))
   report_require_columns(tables$latency_counts, c("n_uncoded", "n_no_choice"), "6A-C", file.path(paths$engagement_run, "session_counts.csv"))
@@ -243,7 +271,8 @@ render_context_switch_report <- function(data_root, output_root) {
     }
 
     plot_paths <- c(`1A` = "1A.png", `2A_combined` = "2A_combined.png", `2A` = "2A.png", `2B` = "2B.png", `3A` = "3A.png",
-      `4A` = "4A.png", `4B` = "4B.png", `5C` = "5C.png", `S1B` = "S1B.png", `S2A` = "S2A.png")
+      `4A` = "4A.png", `4B` = "4B.png", `5C` = "5C.png", `6A` = "engagement_cohort_overview.png",
+      `S1B` = "S1B.png", `S2A` = "S2A.png")
     plots <- list(
       `1A` = plot_report_trial_strip(tables$trials, 3L),
       `2A_combined` = plot_report_example_fit(tables$session_plot_data, 3L, by_side = FALSE),
@@ -253,11 +282,13 @@ render_context_switch_report <- function(data_root, output_root) {
       `4A` = plot_report_timeline(tables$session_points),
       `4B` = session_order_difference_plot(tables$order_differences, tables$order_cohort),
       `5C` = plot_report_choice_averages(tables$choice_differences),
+      `6A` = plot_engagement_overview(tables$latency_differences, tables$latency_inference, tables$latency_support),
       `S1B` = plot_report_split_averages(tables$reference_inference, tables$split_inference),
       `S2A` = plot_report_omissions(tables$influence, tables$omissions)
     )
     dimensions <- list(`1A` = c(10, 3.8), `2A_combined` = c(9, 5), `2A` = c(9, 5), `2B` = c(7.5, 6.5), `3A` = c(9, 5.5),
-      `4A` = c(8, 5), `4B` = c(8, 6), `5C` = c(9, 6), `S1B` = c(11, 6), `S2A` = c(11, 8))
+      `4A` = c(8, 5), `4B` = c(8, 6), `5C` = c(9, 6), `6A` = c(12, 11.5),
+      `S1B` = c(11, 6), `S2A` = c(11, 8))
     for (panel in names(plots)) {
       report_save_plot(plots[[panel]], file.path(stage, plot_paths[[panel]]), dimensions[[panel]][1L], dimensions[[panel]][2L])
     }
@@ -461,14 +492,24 @@ render_context_switch_report <- function(data_root, output_root) {
       "### 5D. Paired inference", "", table_5d, "",
       "The tests were selected after exploratory analysis. Each outcome is a separate five-test family. The primary p-value comes from the Holm-adjusted paired t test. The secondary p-value comes from the Holm-adjusted exact signed-rank test. Intervals are pointwise 95% t intervals.", "",
       "## Figure 6A-C. Choice latency", "",
-      "### 6A-C. Latency summaries", "", "![Latency by group across endpoints](engagement_cohort_overview.png)",
+      "### 6A. Choice latency by criterion group", "", "![Paired latency values and inference by criterion group](engagement_cohort_overview.png)", "",
+      sprintf("Latency runs from trial start to an unassisted choice. The mean paired difference in overall median latency was %s (pointwise 95%% CI %s to %s). It was %s after a correct omission and %s after a rewarded correct choice.",
+        report_format_ms(primary_latency$mean_difference_s), report_format_ms(primary_latency$ci_lower_s), report_format_ms(primary_latency$ci_upper_s),
+        report_format_ms(omission_latency$mean_difference_s), report_format_ms(reward_latency$mean_difference_s)), "",
+      "Each line pairs one mouse's group means. Within each group, sessions receive equal weight. Effects are criterion met minus unmet. Paired Cohen's d_z is the mean mouse difference divided by its sample SD.", "",
+      "Overall median latency was the single primary endpoint specified before the cohort tests. Its Holm-adjusted and raw paired t p-values coincide. The six secondary endpoints share a Holm correction, including the within-session omission-minus-reward contrast in the figure caption. That contrast uses the same post-omission trials as the post-omission median.", "",
+      sprintf("The paired met-minus-unmet difference in the within-session omission-minus-reward gap was %s (pointwise 95%% CI %s to %s, paired d_z %s, Holm p %s).",
+        report_format_ms(subtraction_latency$mean_difference_s), report_format_ms(subtraction_latency$ci_lower_s),
+        report_format_ms(subtraction_latency$ci_upper_s), report_format_signed(subtraction_latency$d_z),
+        format.pval(subtraction_latency$p_t_holm, digits = 3L)), "",
+      "**Sensitivity check.** If any latency endpoint can support the same claim, one family controls the chance of a false positive across all seven. The table compares the planned adjustment with Holm across the seven saved raw p-values, separately for the primary paired t-test and the secondary exact signed-rank test. The linked inference CSV also gives ordinary Bonferroni p-values for the planned families.", "",
+      latency_holm_table, "",
+      "### 6B-C. Mouse differences and session medians", "",
       "![Paired mouse latency differences](engagement_mouse_differences.png)",
       "![Individual session median latency cloud](engagement_session_latency_cloud.png)",
       "", "Companion clouds show session medians [after omission](engagement_session_latency_cloud_after_omission.png) and [after reward](engagement_session_latency_cloud_after_reward.png).", "",
-      sprintf("Choice latency runs from trial start to an unassisted choice. The mean paired difference for overall median latency was %s (criterion met minus criterion unmet, pointwise 95%% t interval %s to %s). It was %s after a correct omission and %s after a rewarded correct choice. The paired difference for the within-session omission-minus-reward contrast was %s. The lines in the paired overview connect the two group means for each mouse. In the clouds, dots are session medians and bars span their middle half within each mouse and group. The latency analysis excluded %d uncoded trials and %d trials with no choice. Groups differ in recorded exposure and in the mix of preceding outcomes. Engagement is one possible explanation for the latency association.",
-        report_format_ms(primary_latency$mean_difference_s), report_format_ms(primary_latency$ci_lower_s), report_format_ms(primary_latency$ci_upper_s),
-        report_format_ms(omission_latency$mean_difference_s), report_format_ms(reward_latency$mean_difference_s),
-        report_format_ms(subtraction_latency$mean_difference_s), excluded_uncoded, excluded_no_choice), "",
+      sprintf("In the clouds, dots are session medians and bars span their middle half within each mouse and group. The latency analysis excluded %d uncoded trials and %d trials with no choice. Groups differ in recorded exposure and in the mix of preceding outcomes. Engagement is one possible explanation for the latency association.",
+        excluded_uncoded, excluded_no_choice), "",
       "The table gives paired support and per-session trial-count ranges. The omission-minus-reward contrast lists its two component counts separately.", "",
       latency_support_table, "",
       "## Supporting Figure S1. Shared and held-out blocks", "",
@@ -491,7 +532,7 @@ render_context_switch_report <- function(data_root, output_root) {
     scripts_dir <- file.path(stage, "scripts")
     dir.create(scripts_dir)
     scripts <- c("render_context_switch_report.R", "plot_context_switch_report_main.R",
-      "plot_context_switch_report_support.R", "plot_tts_session_order.R",
+      "plot_context_switch_report_support.R", "plot_context_switch_engagement_overview.R", "plot_tts_session_order.R",
       "plot_tts_session_classification.R", "context_switch_paired_inference.R",
       "run_tts_session_classification.R", "run_tts_cv.R", "tts_session_classification.R",
       "tts_cv.R", "tts_modeling.R", "source_utils.R")

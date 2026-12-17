@@ -279,7 +279,7 @@ test_context_switch_report_render <- function() {
     "Latency contrasts must be converted from saved seconds to milliseconds in the report.")
   saved_latency <- utils::read.csv(fixture$latency_inference, check.names = FALSE)
   report_expect(saved_latency$mean_difference_s[1L] == .05, "The synthetic saved latency values must remain in seconds.")
-  latency_source <- dirname(fixture$latency_inference)
+  latency_source <- dirname(normalizePath(fixture$latency_inference, mustWork = TRUE))
   overview <- "engagement_cohort_overview.png"
   report_expect(tools::md5sum(file.path(latency_source, overview)) != tools::md5sum(file.path(report_dir, overview)),
     "Figure 6A must render from the paired values and inference rows, not copy the old descriptive PNG.")

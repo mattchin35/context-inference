@@ -16,18 +16,8 @@ if (is.null(.engagement_report_file)) {
 .engagement_report_file <- normalizePath(.engagement_report_file, mustWork = TRUE)
 .engagement_report_dir <- dirname(.engagement_report_file)
 source(file.path(.engagement_report_dir, "run_context_switch_engagement.R"), local = TRUE)
-source(file.path(.engagement_report_dir, "plot_tts_session_classification.R"), local = TRUE)
+source(file.path(.engagement_report_dir, "plot_context_switch_engagement_overview.R"), local = TRUE)
 rm(.engagement_report_frame)
-
-engagement_report_endpoints <- c(
-  overall_median = "All choices: median",
-  overall_iqr = "All choices: IQR",
-  first_correct = "First correct choice",
-  after_reward = "After reward",
-  after_omission = "After omission",
-  after_incorrect = "After incorrect choice",
-  post_omission_minus_reward = "Omission minus reward"
-)
 
 engagement_report_selections <- c(
   all_choices = "All choices",
@@ -39,11 +29,6 @@ engagement_report_selections <- c(
   after_incorrect = "After incorrect choice",
   side_switch = "Side switch",
   side_repeat = "Side repeat"
-)
-
-engagement_endpoint_support_measure <- c(
-  overall_median = "all_choices", overall_iqr = "all_choices", first_correct = "first_correct",
-  after_reward = "after_reward", after_omission = "after_omission", after_incorrect = "after_incorrect"
 )
 
 # Input: one completed E3 run directory containing CSV tables, metadata.rds,
@@ -76,8 +61,8 @@ read_engagement_report_run <- function(run_dir) {
                        "n_manual_reward", "manual_reward_denominator", "manual_reward_fraction",
                        "n_post_omission", "n_post_reward", "label"),
     mouse_differences = c("mouse", "endpoint", "mean_met_s", "mean_unmet_s", "n_met", "n_unmet", "difference_s"),
-    inference = c("endpoint", "n_paired"),
-    support = c("scope", "label", "measure", "n_sessions", "total_count", "median_count", "min_count", "max_count")
+    inference = c("endpoint", "n_paired", "mean_difference_s", "ci_lower_s", "ci_upper_s", "d_z", "p_t_holm"),
+    support = c("scope", "label", "endpoint", "measure", "n_sessions", "total_count", "median_count", "min_count", "max_count")
   )
   for (table_name in names(required_columns)) {
     if (!all(required_columns[[table_name]] %in% names(tables[[table_name]]))) {
@@ -87,28 +72,6 @@ read_engagement_report_run <- function(run_dir) {
   scope <- metadata$scope$type
   if (!scope %in% c("session", "cohort")) stop("Unsupported engagement run scope.", call. = FALSE)
   list(run_dir = run_dir, scope = scope, metadata = metadata, tables = tables)
-}
-
-# Input: verified saved tables. Returns one row per mouse, selected endpoint,
-# and label. Only mice with both criterion groups are retained per endpoint;
-# mouse means are equally weighted. Values and units are seconds.
-engagement_report_overview <- function(run) {
-  differences <- run$tables$mouse_differences
-  endpoints <- names(engagement_report_endpoints)[1:6]
-  differences <- differences[differences$endpoint %in% endpoints & is.finite(differences$difference_s), , drop = FALSE]
-  if (!nrow(differences)) {
-    return(data.frame(mouse = character(), endpoint = character(), label = character(), value_s = numeric(),
-                      n_sessions = integer(), n_paired_mice = integer()))
-  }
-  overview <- data.frame(
-    mouse = rep(differences$mouse, 2L),
-    endpoint = rep(differences$endpoint, 2L),
-    label = rep(c("criterion-met", "criterion-unmet"), each = nrow(differences)),
-    value_s = c(differences$mean_met_s, differences$mean_unmet_s),
-    n_sessions = c(differences$n_met, differences$n_unmet),
-    stringsAsFactors = FALSE
-  )
-  overview
 }
 
 # Input: verified session_counts and support tables. Returns one row per label
@@ -159,8 +122,6 @@ engagement_report_companion_table <- function(run) {
 context_switch_engagement_report_data <- function(run_dir) {
   run <- read_engagement_report_run(run_dir)
   captions <- c(
-    cohort_overview = paste("Each point is one mouse's mean session value; mice receive equal weight.",
-      "Only mice with both criterion groups are shown; panel labels report matched mice. Values are in seconds."),
     mouse_differences = paste("Each point is one mouse's criterion-met minus criterion-unmet mean.",
       "Positive values indicate longer latency on criterion-met days. Values are in seconds."),
     pilot_sessions = paste("Each point is the session median; labels show timed-choice counts and IQRs.",
@@ -180,8 +141,8 @@ context_switch_engagement_report_data <- function(run_dir) {
                 companion_table = engagement_report_companion_table(run), unit = "seconds",
                 figure_captions = captions[c("pilot_sessions")]))
   }
-  overview <- engagement_report_overview(run)
   inference <- run$tables$inference
+  overview <- engagement_overview_points(run$tables$mouse_differences)
   overview$n_paired_mice <- inference$n_paired[match(overview$endpoint, inference$endpoint)]
   differences <- run$tables$mouse_differences
   differences$endpoint_name <- unname(engagement_report_endpoints[differences$endpoint])
@@ -189,45 +150,8 @@ context_switch_engagement_report_data <- function(run_dir) {
   list(overview = overview, mouse_differences = differences, inference = inference,
        companion_table = engagement_report_companion_table(run), unit = "seconds",
        paired_support = run$tables$support,
-       figure_captions = captions[c("cohort_overview", "mouse_differences")])
-}
-
-# Input: paired rows from support.csv and one tested endpoint. Returns a
-# compact facet label reporting paired mice and label-specific session/trial
-# support from those rows. Trial counts are trials.
-engagement_endpoint_support_label <- function(support, endpoint, n_paired_mice) {
-  rows <- support[support$scope == "paired" & support$endpoint == endpoint, , drop = FALSE]
-  group_text <- vapply(c("criterion-met", "criterion-unmet"), function(label) {
-    current <- rows[rows$label == label, , drop = FALSE]
-    short_label <- if (label == "criterion-met") "Met" else "Unmet"
-    if (endpoint == "post_omission_minus_reward") {
-      omission <- current[current$measure == "n_post_omission", , drop = FALSE]
-      reward <- current[current$measure == "n_post_reward", , drop = FALSE]
-      sprintf("%s: omission %d sessions/%d trials; reward %d sessions/%d trials", short_label,
-        if (nrow(omission)) omission$n_sessions[1L] else 0L,
-        if (nrow(omission)) omission$total_count[1L] else 0L,
-        if (nrow(reward)) reward$n_sessions[1L] else 0L,
-        if (nrow(reward)) reward$total_count[1L] else 0L)
-    } else {
-      measure <- engagement_endpoint_support_measure[[endpoint]]
-      current <- current[current$measure == measure, , drop = FALSE]
-      sprintf("%s: %d sessions/%d trials", short_label,
-        if (nrow(current)) current$n_sessions[1L] else 0L,
-        if (nrow(current)) current$total_count[1L] else 0L)
-    }
-  }, character(1))
-  paste0(unname(engagement_report_endpoints[[endpoint]]), " (n=", n_paired_mice,
-         " mice)\n", paste(group_text, collapse = "\n"))
-}
-
-# Input: the seven E3 inference rows and paired support rows. Returns a
-# character vector named by endpoint with endpoint, paired mice, and each
-# criterion group's contributing session/trial counts.
-engagement_report_facet_labels <- function(inference, support) {
-  labels <- vapply(seq_len(nrow(inference)), function(i) {
-    engagement_endpoint_support_label(support, inference$endpoint[i], inference$n_paired[i])
-  }, character(1))
-  stats::setNames(labels, inference$endpoint)
+       figure_captions = c(cohort_overview = engagement_overview_caption(inference),
+                           captions["mouse_differences"]))
 }
 
 # Input: one completed run directory. Saves captioned light-background PNGs
@@ -260,24 +184,10 @@ plot_context_switch_engagement <- function(run_dir) {
   paths <- c(cohort_overview = file.path(run_dir, "engagement_cohort_overview.png"),
              mouse_differences = file.path(run_dir, "engagement_mouse_differences.png"),
              companion_table = file.path(run_dir, "engagement_companion_table.png"))
-  overview <- report$overview
-  overview$label_name <- factor(overview$label, levels = c("criterion-met", "criterion-unmet"),
-                                labels = c("Criterion met", "Criterion unmet"))
-  facet_labels <- engagement_report_facet_labels(report$inference, report$paired_support)
-  overview$endpoint_name <- factor(unname(facet_labels[overview$endpoint]),
-                                   levels = unname(facet_labels[names(engagement_report_endpoints)[1:6]]))
-  overview_plot <- ggplot2::ggplot(overview,
-    ggplot2::aes(x = label_name, y = value_s, group = mouse, color = label)) +
-    ggplot2::geom_line(color = "#777777", linewidth = 0.45, alpha = 0.8) +
-    ggplot2::geom_point(size = 2.5) +
-    classification_color_scale() +
-    ggplot2::facet_wrap(~ endpoint_name, scales = "free_y", ncol = 2) +
-    ggplot2::labs(title = "Choice latency by criterion group", x = NULL, y = "Mouse mean (seconds)",
-      color = "Session group", caption = paste(strwrap(report$figure_captions[["cohort_overview"]],
-        width = 105), collapse = "\n")) +
-    classification_plot_theme() + ggplot2::theme(axis.text.x = ggplot2::element_text(angle = 15, hjust = 1))
+  overview_plot <- plot_engagement_overview(report$mouse_differences, report$inference, report$paired_support)
   save_engagement_report_plot(overview_plot, paths[["cohort_overview"]], width = 11, height = 10)
 
+  facet_labels <- engagement_report_facet_labels(report$inference, report$paired_support)
   differences <- report$mouse_differences[is.finite(report$mouse_differences$difference_s), , drop = FALSE]
   differences$endpoint_name <- factor(unname(facet_labels[differences$endpoint]),
                                       levels = unname(facet_labels[names(engagement_report_endpoints)]))
@@ -285,7 +195,7 @@ plot_context_switch_engagement <- function(run_dir) {
     ggplot2::aes(x = difference_s, y = mouse)) +
     ggplot2::geom_vline(xintercept = 0, color = "#555555", linewidth = 0.5) +
     ggplot2::geom_point(color = classification_group_colors[1L], size = 2.7) +
-    ggplot2::facet_wrap(~ endpoint_name, scales = "free_x", ncol = 2) +
+    ggplot2::facet_wrap(~ endpoint_name, scales = "free_x", ncol = 2, drop = FALSE) +
     ggplot2::labs(title = "Paired mouse latency differences", x = "Met minus unmet (seconds)", y = "Mouse",
       caption = paste(strwrap(report$figure_captions[["mouse_differences"]], width = 105), collapse = "\n")) +
     classification_plot_theme()
