@@ -6,7 +6,7 @@ main_report_layers <- function(plot, geoms = NULL) {
   stopifnot(inherits(plot, "ggplot"))
   built <- ggplot2::ggplot_build(plot)
   if (is.null(geoms)) return(built$data)
-  selected <- vapply(plot$layers, inherits, logical(1), what = geoms)
+  selected <- vapply(plot$layers, function(layer) inherits(layer$geom, geoms), logical(1))
   built$data[selected]
 }
 
