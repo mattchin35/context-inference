@@ -28,6 +28,119 @@ expected_report_overview <- function(tables) {
   )
 }
 
+# Input: a grid grob from the rendered plot. Returns its text as a character
+# vector, including text in nested facet labels.
+engagement_plot_text <- function(grob) {
+  if (inherits(grob, "text")) return(as.character(grob$label))
+  unlist(lapply(c(grob$grobs, as.list(grob$children)), engagement_plot_text), use.names = FALSE)
+}
+
+# Input: a ggplot object. Returns the drawn top facet labels in reading order.
+engagement_plot_strips <- function(plot) {
+  grDevices::pdf(NULL)
+  on.exit(grDevices::dev.off(), add = TRUE)
+  drawn <- ggplot2::ggplotGrob(plot)
+  strips <- which(grepl("^strip-t-", drawn$layout$name))
+  strips <- strips[order(drawn$layout$t[strips], drawn$layout$l[strips])]
+  vapply(drawn$grobs[strips], function(strip) {
+    paste(engagement_plot_text(strip), collapse = " ")
+  }, character(1))
+}
+
+# Input: the sourced engagement report module. Checks that the six overview
+# facets show saved paired inference in ms and preserve paired support.
+# The seventh comparison belongs to the caption. Returns invisibly.
+test_engagement_overview_plot <- function(report) {
+  endpoints <- c("overall_median", "overall_iqr", "first_correct", "after_reward",
+                 "after_omission", "after_incorrect", "post_omission_minus_reward")
+  inference <- data.frame(
+    endpoint = endpoints, family = c("primary", rep("secondary", 6L)),
+    n_paired = c(2L, 2L, 2L, 0L, 2L, 1L, 2L),
+    mean_difference_s = c(.050, -.120, .275, NA, .190, .340, .183),
+    ci_lower_s = c(-.065, -.222, .102, NA, .079, NA, .081),
+    ci_upper_s = c(.165, -.018, .448, NA, .301, NA, .285),
+    d_z = c(.34, -1.23, 1.74, NA, 1.31, NA, 1.35),
+    p_t_raw = c(.3386, .010, .008, NA, .003, NA, .004),
+    p_t_holm = c(.3386, .030, .032, NA, .018, NA, .020),
+    p_wilcoxon_holm = c(.5, .6, .7, NA, .8, NA, .9)
+  )
+  differences <- data.frame(
+    endpoint = rep(endpoints, each = 2L), mouse = rep(c("CT001", "CT002"), 7L),
+    mean_met_s = .7, mean_unmet_s = .6, difference_s = .1, n_met = 2L, n_unmet = 3L
+  )
+  # One mouse has a met value only. Neither mouse can be paired after reward.
+  unpaired <- differences$endpoint == "after_reward" |
+    (differences$endpoint == "after_incorrect" & differences$mouse == "CT002")
+  differences$mean_unmet_s[unpaired] <- NA_real_
+  differences$difference_s[unpaired] <- NA_real_
+  differences$n_unmet[unpaired] <- 0L
+
+  support <- data.frame(
+    scope = "paired", label = rep(c("criterion-met", "criterion-unmet"), 8L),
+    endpoint = rep(c(endpoints, "post_omission_minus_reward"), each = 2L),
+    measure = rep(c("all_choices", "all_choices", "first_correct", "after_reward",
+                    "after_omission", "after_incorrect", "n_post_omission",
+                    "n_post_reward"), each = 2L),
+    n_sessions = c(14L, 9L, 12L, 8L, 11L, 7L, 0L, 0L,
+                   10L, 6L, 5L, 4L, 8L, 6L, 8L, 6L),
+    total_count = c(140L, 90L, 120L, 80L, 110L, 70L, 0L, 0L,
+                    100L, 60L, 50L, 40L, 80L, 60L, 160L, 120L)
+  )
+  support <- rbind(transform(support[1L, ], scope = "descriptive", n_sessions = 999L), support)
+  support <- support[-which(support$endpoint == "after_incorrect" & support$label == "criterion-unmet"), ]
+  plot <- report$plot_engagement_overview(differences[c(7:14, 1:6), ],
+    inference[c(7L, 5L, 3L, 1L, 6L, 4L, 2L), ], support[nrow(support):1L, ])
+  stopifnot(inherits(plot, "ggplot"))
+  strips <- engagement_plot_strips(plot)
+  titles <- c("All choices: median", "All choices: IQR", "First correct choice",
+              "After reward", "After omission", "After incorrect choice")
+  stopifnot(length(strips) == 6L, all(startsWith(strips, titles)),
+            !any(grepl("999|omission minus reward", strips, ignore.case = TRUE)))
+
+  expected_stats <- list(
+    c("+50 ms", "-65", "+165", "+0.34", "\\b0\\.3386?\\b"),
+    c("-120 ms", "-222", "-18", "-1.23", "\\b0\\.030*\\b"),
+    c("+275 ms", "+102", "+448", "+1.74", "\\b0\\.032\\b"),
+    c("unavailable"),
+    c("+190 ms", "+79", "+301", "+1.31", "\\b0\\.018\\b"),
+    c("+340 ms", "unavailable")
+  )
+  for (i in seq_along(strips)) {
+    expected <- expected_stats[[i]]
+    if (i %in% c(1L, 2L, 3L, 5L)) {
+      stopifnot(all(vapply(expected[1:4], grepl, logical(1), x = strips[i], fixed = TRUE)),
+                grepl(expected[5L], strips[i]))
+    } else {
+      stopifnot(all(vapply(expected, grepl, logical(1), x = strips[i], fixed = TRUE)))
+    }
+  }
+  stopifnot(grepl("n=2 mice", strips[1L], fixed = TRUE),
+            grepl("14 sessions/140 trials", strips[1L], fixed = TRUE),
+            grepl("9 sessions/90 trials", strips[1L], fixed = TRUE),
+            grepl("0 sessions/0 trials", strips[4L], fixed = TRUE),
+            grepl("Unmet: unavailable", strips[6L], fixed = TRUE))
+
+  built <- ggplot2::ggplot_build(plot)
+  point_layers <- vapply(plot$layers, function(layer) inherits(layer$geom, "GeomPoint"), logical(1))
+  points <- do.call(rbind, built$data[point_layers])
+  stopifnot(identical(tabulate(as.integer(points$PANEL), nbins = 6L), c(4L, 4L, 4L, 0L, 4L, 2L)))
+
+  caption <- paste(strsplit(tolower(ggplot2::get_labs(plot)$caption), "\\s+")[[1L]], collapse = " ")
+  stopifnot(grepl("pointwise 95%", caption, fixed = TRUE),
+            grepl("paired t", caption, fixed = TRUE),
+            grepl("overall median.*primary.*raw.*holm", caption),
+            grepl("(six|6) secondary", caption),
+            grepl("omission.minus.reward", caption),
+            all(vapply(c("+183 ms", "+81", "+285", "+1.35"), grepl, logical(1), x = caption, fixed = TRUE)),
+            grepl("\\b0\\.020*\\b", caption))
+
+  descriptive <- report$engagement_report_facet_labels(inference, support)
+  stopifnot(length(descriptive) == 7L, !any(grepl("CI|d_z|Holm|p =", descriptive)),
+            grepl("omission 8 sessions/80 trials", descriptive[["post_omission_minus_reward"]], fixed = TRUE),
+            grepl("reward 8 sessions/160 trials", descriptive[["post_omission_minus_reward"]], fixed = TRUE))
+  invisible(NULL)
+}
+
 test_engagement_report_data <- function(report, pilot_dir, cohort_dir) {
   pilot <- report$context_switch_engagement_report_data(pilot_dir)
   cohort <- report$context_switch_engagement_report_data(cohort_dir)
@@ -172,6 +285,7 @@ if (sys.nframe() == 0L) {
       !is.function(report$plot_context_switch_engagement)) {
     stop("Missing engagement report interface.", call. = FALSE)
   }
+  test_engagement_overview_plot(report)
 
   scratch <- tempfile("context_switch_engagement_report_", tmpdir = "data")
   stopifnot(dir.create(scratch))
