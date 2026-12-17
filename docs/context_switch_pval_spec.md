@@ -19,7 +19,7 @@ On average across choices 1-4, persistence was **14.06 percentage points lower**
 | --- | --- |
 | [Whole-session results](#results-by-choice) | Estimates by choice, recorded session order and limits on interpretation |
 | [Held-out comparisons](#circularity-and-held-out-blocks) and [robustness](#robustness-of-the-performance-group-comparisons) | Results on separate blocks, paired support, omission checks and label stability |
-| [Planned engagement analysis](#planned-session-level-engagement-measures) | Choice latency by performance group. Trial availability has been checked across all 216 sessions. |
+| [Session-level choice latency](#session-level-choice-latency-and-engagement) | Across nine mice, the overall median showed no clear group difference. Choices after a correct reward omission were slower on criterion-met days. |
 | [Technical reference](#technical-reference) | Statistical calculations, model selection, classification rules and data checks |
 | [Remaining work](#order-of-remaining-work) | Analysis sequence and deferred questions |
 
@@ -300,31 +300,41 @@ The report gives met, unmet and unavailable fits by session, the fraction met am
 
 The fits share much of their input, so the fraction meeting criterion describes sensitivity to the split. The comparisons use the actual split labels. [Disagreement across the seven rules](#the-seven-implemented-rules) concerns a separate source of variation. Further resampling and restricting the comparison to stable sessions remain deferred.
 
-## Planned session-level engagement measures
+<a id="planned-session-level-engagement-measures"></a>
 
-Does the same mouse choose faster on days it meets the criterion? We will compare each session's **median time to choice** using the whole-session `fitted_primary` version 1 labels. The trial-count check is complete for all 216 sessions. Latency estimates and group tests are planned.
+## Session-level choice latency and engagement
 
-Measure choice latency in seconds from trial start to the animal's unassisted left or right choice. Every latency endpoint requires a recorded side, confirmed unassisted status, known block context, binary raw correctness and reward, and finite timestamps giving a nonnegative latency. Verify raw correctness against action and task state. If a required field is missing or contradictory, exclude that choice from every latency summary and test, including overall latency and use as a preceding choice. Save the session ID, trial ID and reason for each such exclusion in the run audit. For each selection, save the median, IQR (75th minus 25th percentile) and timed trial count. [Latency calculation](../src/behavior_analysis/session_analysis.py)
+Did the same mouse choose faster on days it met the performance criterion? Across all 216 sessions (135 met, 81 unmet), the primary comparison showed **no clear difference in overall median choice latency**. The estimate was 50 ms slower on met days, with a pointwise 95% interval from 63 ms faster to 162 ms slower. All nine mice contributed to every comparison using the whole-session `fitted_primary` version 1 labels. [Cohort report](/home/matt/Documents/EXPERIMENTS/contextProjectData/cross_mouse_analysis/context_switch_engagement/context_switch_engagement_2026-12-16_184058/SUMMARY.md)
 
-| Trial selection or contrast | Definition | Role in group comparisons |
-| --- | --- | --- |
-| All valid choices | Include choices in every block, including the opening block. | Median is primary. IQR is secondary. |
-| First correct choice after a context change | Identify the first recorded unassisted choice on the new correct side, regardless of reward delivery. Time that choice if eligible. TTS counts the choices before it. | Secondary median. |
-| Choice after each of three outcomes | Time the current choice after a rewarded correct choice, a correct but unrewarded choice (reward omission), or an incorrect choice. | Three secondary medians. |
-| Post-omission minus post-reward latency | Within each session that supports both, subtract the median after a rewarded correct choice from the median after a correct but unrewarded choice. | One secondary difference. |
-| First choice after a context change | Identify the first recorded unassisted choice on either side, including in blocks where the mouse never chose correctly. Time that choice if eligible. An immediate correct choice also enters the first-correct summary. | Descriptive. |
-| Choice immediately after the first correct choice in a changed block | Time the next recorded trial if it contains a valid choice on either side. | Descriptive. |
-| Side switch and side repeat | Compare the mouse's current choice side with its preceding choice side. Summarize switches and repeats separately. | Descriptive. |
+<a id="planned-engagement-tests-and-effect-sizes"></a>
 
-Identify both anchors in recorded trial order before checking latency eligibility. An uncoded attempt before the first recorded choice leaves the later anchor available. An excluded anchor keeps its place, so a later choice cannot replace it. If the first recorded correct choice is unavailable, its following-choice endpoint is also unavailable in that block. For any selection based on the preceding trial, both choices must be eligible and immediately adjacent in the same original block. An intervening uncoded or otherwise excluded attempt breaks the pair.
+### Within-mouse differences in choice latency
 
-Count all recorded attempts inside frozen blocks in the manual-reward denominator, including choices excluded for incomplete information. The three documented extra terminal blocks fall outside this boundary, including their timed choices. Exclude uncoded, explicit no-choice and manual-reward attempts from latency analyses. Label **Excluded: uncoded** and **Excluded: no choice** separately in the session table and give the count of incomplete choices. An `invalid_switch` with action `no_choice` counts as explicit no-choice. Count the manual flag independently. The roster contained 778 uncoded attempts across 54 sessions and 13 explicit no-choice attempts. All 13 were manually rewarded. [Processed outcome definitions](trial_outcomes.md)
+**After a correct choice went unrewarded, all nine mice took longer to make their next choice on criterion-met days**, by 190 ms on average. After a rewarded correct choice, the estimated difference was 7 ms. Within each session we subtracted the post-reward median from the post-omission median. This gap was 183 ms larger on met days and increased in eight mice. The two omission comparisons share the same post-omission choices. [Paired mouse differences](/home/matt/Documents/EXPERIMENTS/contextProjectData/cross_mouse_analysis/context_switch_engagement/context_switch_engagement_2026-12-16_184058/engagement_mouse_differences.png) and [post-omission session medians by mouse](/home/matt/Documents/EXPERIMENTS/contextProjectData/cross_mouse_analysis/context_switch_engagement/context_switch_engagement_2026-12-16_184058/engagement_session_latency_cloud_after_omission.png)
 
-Retain each session for every estimate it supports. One timed choice supplies a median and at least two supply an IQR. An empty selection has count zero and unavailable latency summaries. For the manual-reward fraction, a zero numerator gives zero when the denominator is positive. A zero denominator leaves the fraction unavailable.
+Within each mouse, we averaged the session summaries equally for each label and subtracted the unmet mean from the met mean. Each mouse contributed one difference with equal weight. The table gives the mean difference in milliseconds, its pointwise 95% t interval and paired Cohen's `d_z`. Positive differences indicate longer latency, a wider IQR or a larger omission-minus-reward gap on met days. The two-sided paired t-test was primary and the exact Wilcoxon signed-rank test was secondary. Holm correction was applied separately to each test, with one primary endpoint and a family of six secondary endpoints. The saved table also gives raw and ordinary Bonferroni-adjusted p-values and effects in seconds. [Complete inference table](/home/matt/Documents/EXPERIMENTS/contextProjectData/cross_mouse_analysis/context_switch_engagement/context_switch_engagement_2026-12-16_184058/inference.csv)
+
+| Session endpoint | Met minus unmet (ms) | 95% CI (ms) | Paired `d_z` | Paired t, Holm p | Wilcoxon, Holm p |
+| --- | ---: | ---: | ---: | ---: | ---: |
+| **Overall median (primary)** | +50 | -63 to +162 | 0.34 | 0.3386 | 0.2031 |
+| Overall IQR | +144 | -292 to +581 | 0.25 | 0.9347 | 0.9922 |
+| Median at first correct choice after context change | +131 | -57 to +319 | 0.53 | 0.4419 | 0.5156 |
+| Median after rewarded correct choice | +7 | -26 to +40 | 0.16 | 0.9347 | 0.9922 |
+| **Median after correct but unrewarded choice** | **+190** | **+79 to +302** | 1.31 | **0.0217** | **0.0234** |
+| Median after incorrect choice | +181 | -48 to +410 | 0.61 | 0.4235 | 0.5156 |
+| **Post-omission minus post-reward median** | **+183** | **+79 to +287** | 1.35 | **0.0217** | **0.0391** |
+
+Both omission comparisons also met the 0.05 threshold under ordinary Bonferroni correction for both tests. The estimated slowing after an incorrect choice was similar in magnitude but less precise. These results describe a within-mouse association with performance. Engagement is one possible explanation. For every mouse, the median recorded session position was later in the met group, and the mix of preceding outcomes differed between groups. [Recorded session order](#does-criterion-attainment-vary-with-prolonged-task-exposure) and [six-panel latency overview](/home/matt/Documents/EXPERIMENTS/contextProjectData/cross_mouse_analysis/context_switch_engagement/context_switch_engagement_2026-12-16_184058/engagement_cohort_overview.png)
 
 ### Trial availability and session inclusion
 
-On December 16, we counted timed choices within the frozen block boundaries of the [216-session roster](/home/matt/Documents/EXPERIMENTS/contextProjectData/cross_mouse_analysis/context_switch_choice_comparison/context_switch_choice_comparison_2026-12-15_114539/labels.csv). Every session supplied at least 154 timed choices overall, at least ten for each trial selection, and both medians for the omission-minus-reward contrast. Counting from the first recorded choices reproduced all nine distributions below. E0 will save an independent reference with the exact criterion label, both input file hashes and nine selection counts for each session. [Implementation plan](context_switch_engagement_plan.md#sequential-assignments)
+The frozen blocks contained **135,787 recorded attempts and 134,996 eligible timed choices**. Opening blocks contributed to overall latency. Three known extra terminal blocks fell outside the frozen boundaries. Latency analyses excluded 778 uncoded attempts across 54 sessions and 13 explicit no-choice attempts. All 13 no-choice attempts were manually rewarded. The manual-reward fraction used all recorded in-scope attempts as its denominator. The audit found zero incomplete or contradictory choices. [Session counts and exclusions](/home/matt/Documents/EXPERIMENTS/contextProjectData/cross_mouse_analysis/context_switch_engagement/context_switch_engagement_2026-12-16_184058/session_counts.csv) and [processed outcome definitions](trial_outcomes.md)
+
+Latency was the elapsed time from trial start to the unassisted left or right choice. Every selection required a verified block side, agreement between the action, raw state and recorded correctness, binary correctness and reward, and finite timestamps giving nonnegative elapsed time. A choice missing required information was ineligible throughout, including as a preceding choice. The same-block pairs used immediately consecutive attempts, so an uncoded or otherwise excluded attempt broke adjacency. [Trial selection code](../src/Rcode/context_switch_engagement.R)
+
+In a block where the correct side changed, the first recorded unassisted choice on either side and the first such choice on the new correct side defined the two anchors before latency eligibility was checked. An earlier uncoded attempt left the later recorded anchor available. If an anchor failed eligibility, its latency stayed unavailable and a later choice could not replace it. An ineligible first correct choice also made its following-choice latency unavailable. Side switches and repeats compared the mouse's chosen side on consecutive eligible attempts in the same block.
+
+For each of the nine selections, we saved the session median, IQR (75th minus 25th percentile) and timed trial count. One choice sufficed for a median and two for an IQR. Every session had at least ten choices in each selection and supplied both medians for the omission-minus-reward contrast. All 1,944 session-by-selection counts matched the independent baseline. [Session summaries](/home/matt/Documents/EXPERIMENTS/contextProjectData/cross_mouse_analysis/context_switch_engagement/context_switch_engagement_2026-12-16_184058/session_selections.csv) and [independent counts](/home/matt/Documents/EXPERIMENTS/contextProjectData/cross_mouse_analysis/context_switch_engagement/engagement_baseline_2026-12-16/selection_counts.csv)
 
 | Trial selection | Median count | Min-max | Sessions with fewer than 20 |
 | --- | ---: | ---: | ---: |
@@ -338,17 +348,7 @@ On December 16, we counted timed choices within the frozen block boundaries of t
 | Side switch | 142 | 13-414 | 1 |
 | Side repeat | 409 | 102-716 | 0 |
 
-Counts also differed between groups. After a correct but unrewarded choice, the median count was 48 on criterion-met days and 35 on unmet days. After an incorrect choice, the corresponding counts were 283 and 448.
-
-### Planned engagement tests and effect sizes
-
-Give supported sessions equal weight within each mouse and criterion group. For each endpoint, subtract the unmet mean from the met mean, then average those differences equally across mice with both estimates. A negative primary difference means faster choices on met days. For example, if responses after a reward omission are 0.3 seconds slower than after a reward on met days and 0.1 seconds slower on unmet days, the paired contrast is +0.2 seconds.
-
-Interpret the measured difference as a within-mouse association between criterion status and choice latency. Engagement, training exposure and the mix of choices are possible explanations. Use the two-sided paired t-test as primary and exact Wilcoxon signed-rank as secondary. The overall median is a family of one. The six secondary endpoints form a separate family, retaining six planned comparisons if any endpoint is unavailable. For each method and family, report raw, Holm-adjusted (primary correction) and ordinary Bonferroni-adjusted p-values. Report the mean difference in seconds, its pointwise 95% t interval and paired Cohen's `d_z`. [Paired inference methods](#statistical-methods-and-column-key)
-
-The first figure should show overall median latency and IQR, the three medians by preceding outcome and median latency on the first correct choice after a context change. Use the corresponding inference row's paired mice in each group panel. Show each mouse's paired difference for all seven endpoints.
-
-Report contributing mouse, session and trial counts from the same mice and sessions used in each estimate. IQR support requires at least two timed choices per session. Support for the omission-minus-reward contrast requires both component medians. In the companion table, give the median and range of trial counts across sessions in each group, the trial counts for both components of the contrast, and the numerator and denominator for the manual-reward fraction.
+The median session contributed 48 timed choices following a correct but unrewarded choice on met days and 35 on unmet days. After an incorrect choice, the corresponding counts were 283 and 448. First-choice, after-first-correct, side-switch and side-repeat latencies were descriptive. The companion table gives trial counts by label, including both components of the omission-minus-reward contrast and the manual-reward fraction. [Companion table](/home/matt/Documents/EXPERIMENTS/contextProjectData/cross_mouse_analysis/context_switch_engagement/context_switch_engagement_2026-12-16_184058/engagement_companion_table.png) and [numerical support](/home/matt/Documents/EXPERIMENTS/contextProjectData/cross_mouse_analysis/context_switch_engagement/context_switch_engagement_2026-12-16_184058/support.csv)
 
 ## Technical reference
 
@@ -495,11 +495,10 @@ Trial detail reproduced the saved combined denominators for choices 1-4. Three s
 
 ## Order of remaining work
 
-The [held-out comparison](#circularity-and-held-out-blocks) and [descriptive robustness checks](#robustness-of-the-performance-group-comparisons) are complete. Use `fitted_primary` version 1 and the whole-session reference for the remaining primary analyses.
+The [held-out comparison](#circularity-and-held-out-blocks), [descriptive robustness checks](#robustness-of-the-performance-group-comparisons) and [choice-latency analysis](#session-level-choice-latency-and-engagement) are complete. Use `fitted_primary` version 1 and the whole-session reference for the remaining comparisons.
 
-1. **Investigate engagement.** Use the [observed trial support](#trial-availability-and-session-inclusion) and [planned engagement tests](#planned-engagement-tests-and-effect-sizes) to compare session summaries within mice.
-2. **Consolidate reporting.** Bring together session features, exposure, individual and cohort curves, retention, paired estimates, intervals, tests and sensitivity checks. Identify the rule, block selection and contributing mice, sessions and blocks for each result.
-3. **Compare performance criteria last.** Vary the [seven rules](#the-seven-implemented-rules) while holding data, block assignments, outcome definitions and weights fixed. Compare membership, paired support, effects, intervals, exposure and engagement. Keep the primary reference regardless of p-values.
+1. **Consolidate reporting.** Bring together session features, exposure, choice latency, individual and cohort curves, retention, paired estimates, intervals, tests and sensitivity checks. Identify the rule, block selection and contributing mice, sessions and blocks for each result.
+2. **Compare performance criteria last.** Vary the [seven rules](#the-seven-implemented-rules) while holding data, block assignments, outcome definitions and weights fixed. Compare membership, paired support, effects, intervals, exposure and engagement. Keep the primary reference regardless of p-values.
 
 ## Open questions
 
