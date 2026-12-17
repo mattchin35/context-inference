@@ -101,28 +101,57 @@ test_engagement_report_rendering <- function(report, pilot_dir, cohort_dir) {
 # session points and quartiles in seconds feed a separate PNG. Returns NULL.
 test_engagement_session_cloud <- function(report, cohort_dir) {
   selections <- data.frame(
-    mouse = c(rep("CT001", 7L), "CT002"),
-    session = paste0("session_", seq_len(8L)),
-    label = c(rep("criterion-met", 4L), rep("criterion-unmet", 2L), rep("criterion-met", 2L)),
-    selection = c(rep("all_choices", 6L), "after_reward", "all_choices"),
-    median_s = c(0.1, 0.2, 0.4, 0.9, 0.5, 1.5, 99, 0)
+    mouse = c(rep("CT001", 7L), "CT002", rep("CT001", 4L)),
+    session = paste0("session_", seq_len(12L)),
+    label = c(rep("criterion-met", 4L), rep("criterion-unmet", 2L),
+              rep("criterion-met", 4L), rep("criterion-unmet", 2L)),
+    selection = c(rep("all_choices", 6L), "after_reward", "all_choices", rep("after_reward", 4L)),
+    median_s = c(0.1, 0.2, 0.4, 0.9, 0.5, 1.5, 9, 0, 1, 3, 2, 6)
   )
   data <- report$engagement_session_cloud_data(selections)
   groups <- data$groups
   met <- groups[groups$mouse == "CT001" & groups$label == "criterion-met", ]
   unmet <- groups[groups$mouse == "CT001" & groups$label == "criterion-unmet", ]
   singleton <- groups[groups$mouse == "CT002", ]
-  stopifnot(identical(data$points$session, selections$session[-7L]), nrow(groups) == 3L,
+  stopifnot(identical(data$points$session, selections$session[selections$selection == "all_choices"]),
+            nrow(groups) == 3L,
             isTRUE(all.equal(c(met$q1_s, met$median_s, met$q3_s), c(0.175, 0.3, 0.525))),
             isTRUE(all.equal(c(unmet$q1_s, unmet$median_s, unmet$q3_s), c(0.75, 1, 1.25))),
             met$plot_y > unmet$plot_y, singleton$median_s == 0,
             is.na(singleton$q1_s), is.na(singleton$q3_s))
+
+  reward <- report$engagement_session_cloud_data(selections, "after_reward")
+  met <- reward$groups[reward$groups$label == "criterion-met", ]
+  unmet <- reward$groups[reward$groups$label == "criterion-unmet", ]
+  stopifnot(identical(reward$points$session, selections$session[selections$selection == "after_reward"]),
+            identical(reward$points$median_s, c(9, 1, 3, 2, 6)),
+            identical(c(met$q1_s, met$median_s, met$q3_s), c(2, 3, 6)),
+            identical(c(unmet$q1_s, unmet$median_s, unmet$q3_s), c(3, 4, 5)))
 
   paired_path <- file.path(cohort_dir, "engagement_mouse_differences.png")
   paired_hash <- tools::md5sum(paired_path)
   path <- report$plot_context_switch_engagement_session_cloud(cohort_dir)
   stopifnot(identical(basename(path), "engagement_session_latency_cloud.png"),
             isTRUE(file.size(path) > 0), identical(tools::md5sum(paired_path), paired_hash))
+  invisible(NULL)
+}
+
+# Input: completed synthetic cohort directory. Verifies the batch CLI creates
+# the eight selection PNGs while preserving the existing figures. Returns NULL.
+test_engagement_session_cloud_batch <- function(cohort_dir) {
+  original <- file.path(cohort_dir, c("engagement_mouse_differences.png", "engagement_cohort_overview.png",
+                                      "engagement_session_latency_cloud.png"))
+  original_hashes <- tools::md5sum(original)
+  arguments <- c("--vanilla", "src/Rcode/plot_context_switch_engagement.R",
+                 "--run-dir", cohort_dir, "--session-clouds")
+  output <- system2(file.path(R.home("bin"), "Rscript"), shQuote(arguments), stdout = TRUE, stderr = TRUE)
+  if (!is.null(attr(output, "status"))) stop(paste(output, collapse = "\n"), call. = FALSE)
+  selections <- c("first_choice", "first_correct", "after_first_correct", "after_reward", "after_omission",
+                  "after_incorrect", "side_switch", "side_repeat")
+  files <- list.files(cohort_dir, pattern = "^engagement_session_latency_cloud_.+\\.png$")
+  stopifnot(identical(sort(files), sort(paste0("engagement_session_latency_cloud_", selections, ".png"))),
+            all(file.size(file.path(cohort_dir, files)) > 0),
+            identical(tools::md5sum(original), original_hashes))
   invisible(NULL)
 }
 
@@ -153,6 +182,7 @@ if (sys.nframe() == 0L) {
     test_engagement_report_data(report, runs$pilot, runs$cohort)
     test_engagement_report_rendering(report, runs$pilot, runs$cohort)
     test_engagement_session_cloud(report, runs$cohort)
+    test_engagement_session_cloud_batch(runs$cohort)
   }, finally = unlink(scratch, recursive = TRUE))
   cat("All engagement report tests passed.\n")
 }
