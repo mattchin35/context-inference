@@ -163,6 +163,14 @@ test_cohort_snapshots <- function(module, fixture, root) {
       error <- cohort_error(resolve(parse(c(replay_args, flags))), "trial")
       stopifnot(grepl(path, error, fixed = TRUE))
     }
+    archive <- file.path(first$directory, "trials", basename(path))
+    stopifnot(dir.create(dirname(archive)), file.copy(paste0(path, ".saved"), archive))
+    recovered <- resolve(parse(c(replay_args, "--preview")))
+    recovered_owner <- recovered$scope$sessions$session == fixture$selected[3L]
+    stopifnot(identical(recovered$scope$sessions$trial_csv[recovered_owner], archive),
+              identical(prepare(recovered)$directory, first$directory))
+    cat("changed archive\n", file = archive, append = TRUE)
+    cohort_error(resolve(parse(c(replay_args, "--preview"))), "trial")
   }, finally = stopifnot(file.rename(paste0(path, ".saved"), path)))
 
   early <- "XA801_2026-05-30_233000"
