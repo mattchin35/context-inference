@@ -296,6 +296,56 @@ test_heldout_runner_resume <- function(module, fixture, output, first) {
             identical(serial$split_labels, original$split_labels), identical(serial$split, original$split))
 }
 
+# Inputs: module with held-out readers, completed choice fixture and scratch
+# directory. Verifies generated detail paths and independent outcome support.
+test_heldout_resolved_details <- function(module, fixture, scratch) {
+  generated <- file.path(scratch, "generated choice details")
+  choice_run <- file.path(scratch, "resolved choice reference")
+  stopifnot(dir.create(generated), dir.create(choice_run))
+  files <- c("metadata.rds", "choice_counts.rds", "mouse_estimates.rds")
+  stopifnot(all(file.copy(file.path(fixture$choice_run, files), choice_run)))
+  collector <- readRDS(file.path(choice_run, "choice_counts.rds"))
+  manifest <- collector$manifest
+  paths <- file.path(generated, basename(manifest$detail_path))
+  stopifnot(all(file.copy(manifest$detail_path, paths)))
+  collector$manifest$detail_path <- paths
+  saveRDS(collector, file.path(choice_run, "choice_counts.rds"))
+  key <- readRDS(file.path(choice_run, "metadata.rds"))$cache_key
+  saveRDS(list(cache_key = key, output_sha256 = module$tts_cv_sha256(choice_run, files)),
+          file.path(choice_run, "complete.rds"))
+
+  roster <- fixture$roster
+  for (outcome in c("switch_persistence", "post_first_correct_accuracy")) {
+    rows <- manifest$outcome == outcome
+    field <- if (outcome == "switch_persistence") "persistence_detail" else "accuracy_detail"
+    roster[[field]] <- paths[rows][match(roster$session, manifest$session[rows])]
+  }
+  roster_sha256 <- module$tts_cv_sha256(fixture$cohort_dir, "session_paths.csv")[[1L]]
+  source <- module$read_heldout_reference(choice_run, roster, roster_sha256, module$tts_primary_session_rule())
+  stopifnot(identical(source$manifest$detail_path, paths))
+  wrong <- roster
+  wrong$accuracy_detail[1L] <- wrong$accuracy_detail[2L]
+  expect_heldout_runner_error(module$read_heldout_reference(choice_run, wrong, roster_sha256,
+                                                           module$tts_primary_session_rule()), "paths")
+
+  owner <- transform(roster[1L, ], seed = 12345L)
+  cohort <- module$read_tts_cv_cohort(fixture$cohort_dir)
+  audit <- subset(cohort$audit, session == owner$session)
+  blocks <- subset(cohort$blocks, session == owner$session)
+  detail <- subset(source$manifest, session == owner$session)
+  counts <- subset(source$counts, session == owner$session)
+  unlink(owner$persistence_detail)
+  detail$detail_sha256 <- module$choice_file_digests(detail$detail_path)
+  stopifnot(is.na(detail$detail_sha256[detail$outcome == "switch_persistence"]),
+            !is.na(detail$detail_sha256[detail$outcome == "post_first_correct_accuracy"]))
+  prepared <- module$prepare_heldout_session(owner, audit, blocks, detail, counts, list(),
+                                             historical = FALSE, allow_missing = TRUE)
+  accuracy <- subset(prepared$choice_counts, outcome == "post_first_correct_accuracy")
+  persistence <- subset(prepared$choice_counts, outcome == "switch_persistence")
+  stopifnot(all(is.finite(accuracy$blocks)), all(is.na(persistence$blocks)),
+            all(nzchar(persistence$unavailable_reason)))
+}
+
 implementation <- "src/Rcode/run_context_switch_heldout.R"
 if (!file.exists(implementation)) stop("Missing held-out analysis runner implementation.", call. = FALSE)
 rcode <- normalizePath(dirname(implementation), mustWork = TRUE)
@@ -303,12 +353,13 @@ module <- new.env(parent = globalenv())
 source(file.path(rcode, "run_context_switch_choice_comparison.R"), local = module)
 source(implementation, local = module)
 source(file.path(rcode, "run_context_switch_heldout_batch.R"), local = module)
-scratch <- tempfile("heldout runner test ", tmpdir = "data")
+scratch <- tempfile("heldout runner test ", tmpdir = ".cache")
 dir.create(scratch)
 scratch <- normalizePath(scratch)
 tryCatch({
   fixture <- make_heldout_runner_fixture(module, scratch)
   test_heldout_runner_dry_plan(module, fixture, scratch)
+  test_heldout_resolved_details(module, fixture, scratch)
   pilot_root <- file.path(scratch, "pilot outputs")
   batch_root <- file.path(scratch, "batch outputs")
   id <- fixture$roster$session[2L]

@@ -216,6 +216,56 @@ test_heldout_detail_integrity <- function(module) {
   expect_heldout_error(prepare(p, a, allow_extra_terminal = TRUE))
 }
 
+# Input: held-out block module. Verifies independently missing detail and the
+# explicit original/raw block mapping fallback. All counts are dimensionless.
+test_heldout_partial_outcomes <- function(module) {
+  f <- heldout_choice_fixture()
+  assignments <- module$assign_heldout_blocks(f$audit)
+  reference <- heldout_reference_fixture(f$audit)
+  complete <- module$count_split_choices(assignments,
+    module$prepare_block_choices(f$audit, f$blocks, f$persistence, f$accuracy), reference)
+  prepare <- function(persistence, accuracy, mapping = NULL) {
+    prepared <- module$prepare_block_choices(f$audit, f$blocks, persistence, accuracy,
+                                            block_mapping = mapping, allow_missing = TRUE)
+    module$count_split_choices(assignments, prepared, reference)
+  }
+  compare <- function(counts, available, missing) {
+    known <- counts$outcome %in% available
+    unknown <- counts$outcome %in% missing
+    stopifnot(nrow(counts) == nrow(complete),
+              identical(counts$successes[known], complete$successes[known]),
+              identical(counts$blocks[known], complete$blocks[known]),
+              all(counts$unavailable_reason[known] == ""),
+              all(is.na(counts$successes[unknown])), all(is.na(counts$blocks[unknown])),
+              all(!is.na(counts$unavailable_reason[unknown]) & nzchar(counts$unavailable_reason[unknown])))
+  }
+  persistence <- "switch_persistence"
+  accuracy <- "post_first_correct_accuracy"
+  only_accuracy <- prepare(NULL, f$accuracy)
+  compare(only_accuracy, accuracy, persistence)
+  stopifnot(any(only_accuracy$blocks[only_accuracy$outcome == accuracy] == 0L),
+            any(only_accuracy$successes[only_accuracy$outcome == accuracy] == 0L &
+                only_accuracy$blocks[only_accuracy$outcome == accuracy] > 0L))
+  compare(prepare(f$persistence, NULL), character(), c(accuracy, persistence))
+
+  # Construct a separate original-to-raw block crosswalk with sides for
+  # every original block, including those excluded from fitting.
+  mapping <- f$audit[c("mouse", "session", "block_ix")]
+  mapping$trial_cur_block <- seq_len(nrow(mapping)) * 3L
+  mapping$correct_side <- c("left", "right", "left", "left", "right", "right",
+                            "left", "right", "right", "left", "left", "left", "left")
+  detail <- f$persistence
+  detail$trial_cur_block <- mapping$trial_cur_block[match(detail$block_ix, mapping$block_ix)]
+  compare(prepare(detail, NULL, mapping), persistence, accuracy)
+  incorrect <- mapping
+  incorrect$correct_side[1L] <- "right"
+  compare(prepare(detail, NULL, incorrect), character(), c(accuracy, persistence))
+  incorrect <- mapping
+  incorrect$trial_cur_block[2L] <- 999L
+  compare(prepare(detail, NULL, incorrect), character(), c(accuracy, persistence))
+  compare(prepare(detail, NULL, mapping[-1L, ]), character(), c(accuracy, persistence))
+}
+
 implementation <- "src/Rcode/context_switch_heldout_blocks.R"
 if (!file.exists(implementation)) stop("Missing held-out block assignment and count implementation.", call. = FALSE)
 module <- new.env(parent = globalenv())
@@ -223,4 +273,5 @@ source(implementation, local = module)
 test_heldout_assignment(module)
 test_heldout_choice_counts(module)
 test_heldout_detail_integrity(module)
+test_heldout_partial_outcomes(module)
 cat("All held-out block assignment and choice count tests passed.\n")

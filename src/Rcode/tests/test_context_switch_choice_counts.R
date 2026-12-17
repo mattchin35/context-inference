@@ -126,11 +126,41 @@ test_choice_counts <- function(module, scratch) {
   stopifnot(nrow(p) == 12L, all(p$blocks == 0L), all(p$successes == 0L))
 }
 
+# Args: collector module and writable scratch directory. Uses four distinct,
+# resolved paths and checks their dimensionless counts, hashes and cache reuse.
+test_resolved_choice_paths <- function(module, scratch) {
+  destination <- file.path(scratch, "versioned choices")
+  stopifnot(dir.create(destination))
+  f <- make_choice_count_fixture(scratch)
+  roster <- transform(f$roster, persistence_summary = file.path(destination, "p-summary.csv"),
+                      persistence_detail = file.path(destination, "p-trials.csv"),
+                      accuracy_summary = file.path(destination, "a-summary.csv"),
+                      accuracy_detail = file.path(destination, "a-trials.csv"))
+  utils::write.csv(f$p, roster$persistence_summary, row.names = FALSE)
+  utils::write.csv(f$a[f$a$choice_trial_after_first_correct <= 3, ], roster$accuracy_summary, row.names = FALSE)
+  utils::write.csv(f$detail, roster$accuracy_detail, row.names = FALSE)
+
+  result <- module$collect_choice_counts(roster)
+  manifest <- result$manifest
+  stopifnot(identical(manifest$summary_path, c(roster$persistence_summary, roster$accuracy_summary)),
+            identical(manifest$detail_path, c(roster$persistence_detail, roster$accuracy_detail)),
+            combined_accuracy(result$counts, 4)$source_status == "verified_detail",
+            combined_accuracy(result$counts, 4)$successes == 1L,
+            identical(result, module$collect_choice_counts(roster, cached = result)))
+  unlink(roster$accuracy_detail)
+  changed <- module$collect_choice_counts(roster, cached = result)
+  stopifnot(combined_accuracy(changed$counts, 4)$source_status == "unavailable",
+            is.na(combined_accuracy(changed$counts, 4)$blocks))
+}
+
 implementation <- "src/Rcode/context_switch_choice_counts.R"
 if (!file.exists(implementation)) stop("Missing choice count collector implementation.", call. = FALSE)
 module <- new.env(parent = globalenv())
 source(implementation, local = module)
-scratch <- tempfile("context_switch_counts_", tmpdir = "data")
+scratch <- tempfile("context_switch_counts_", tmpdir = ".cache")
 dir.create(scratch)
-tryCatch(test_choice_counts(module, normalizePath(scratch)), finally = unlink(scratch, recursive = TRUE))
+tryCatch({
+  test_choice_counts(module, normalizePath(scratch))
+  test_resolved_choice_paths(module, normalizePath(scratch))
+}, finally = unlink(scratch, recursive = TRUE))
 cat("All choice count collection and verification tests passed.\n")

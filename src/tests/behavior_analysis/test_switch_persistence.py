@@ -1,3 +1,9 @@
+import csv
+import hashlib
+import io
+import os
+import subprocess
+import sys
 from pathlib import Path
 
 import pandas as pd
@@ -560,3 +566,93 @@ def test_save_post_first_correct_accuracy_outputs_writes_detail_and_summary_csvs
     assert saved_detail["choice_status"].tolist() == detail["choice_status"].tolist()
     assert saved_detail["choice_trial_after_first_correct"].tolist() == ["None", "0", "1"]
     pd.testing.assert_frame_equal(pd.read_csv(summary_path, na_filter=False), summary)
+
+
+def test_prepare_context_switch_choice_files(tmp_path: Path) -> None:
+    """Use owning block/augmented CSVs and verify four content-keyed outputs.
+
+    tmp_path is a writable synthetic fixture directory. Block and trial IDs
+    are unitless. The test checks files and returns None.
+    """
+    session = "CT999_2026-06-18_120000"
+    block_csv = tmp_path / f"{session}_block_performance.csv"
+    augmented_csv = tmp_path / f"{session}_augmented_trials.csv"
+    output_root = tmp_path / "choice output"
+    blocks = make_block_performance().iloc[:2].copy()
+    trials = pd.DataFrame(
+        {
+            "session_ID": session,
+            "cur_trial": list(range(6)),
+            "cur_block": [3, 3, 7, 7, 7, 7],
+            "state": [1, 1, 0, 0, 0, 0],
+            "action": ["1", "1", "1", "0", "no_choice", "1"],
+            "correct": [1, 1, 0, 1, "None", 0],
+            "reward": [1, 1, 0, 1, "None", 0],
+            "experimenter_reward_given": [0, 0, 0, 0, 0, 0],
+        }
+    )
+    blocks.to_csv(block_csv, index=False)
+    trials.to_csv(augmented_csv, index=False)
+    sources = [block_csv, augmented_csv]
+
+    def prepare() -> dict[str, Path]:
+        """Run the CLI and return its verified absolute paths keyed by kind."""
+        result = subprocess.run(
+            [
+                sys.executable,
+                "-m",
+                "src.behavior_analysis.prepare_context_switch_choices",
+                "--session",
+                session,
+                "--block-csv",
+                str(block_csv),
+                "--augmented-trial-csv",
+                str(augmented_csv),
+                "--output-root",
+                str(output_root),
+            ],
+            capture_output=True,
+            text=True,
+        )
+        assert result.returncode == 0, result.stderr
+        rows = list(csv.DictReader(io.StringIO(result.stdout), delimiter="\t"))
+        assert len(rows) == 4
+        assert {row["kind"] for row in rows} == {
+            "persistence_summary", "persistence_detail", "accuracy_summary", "accuracy_detail"
+        }
+        paths = {}
+        for row in rows:
+            path = Path(row["path"])
+            assert output_root in path.parents
+            assert hashlib.sha256(path.read_bytes()).hexdigest() == row["sha256"]
+            paths[row["kind"]] = path
+        return paths
+
+    reference = tmp_path / "existing producers"
+    switch_persistence.save_switch_persistence_outputs(blocks, trials, reference, session)
+    switch_persistence.save_post_first_correct_accuracy_outputs(blocks, trials, reference, session)
+    original_sources = [path.read_bytes() for path in sources]
+    paths = prepare()
+    for path in paths.values():
+        assert path.read_bytes() == (reference / path.name).read_bytes()
+        os.utime(path, ns=(1_000_000_000, 1_000_000_000))
+    assert prepare() == paths
+    assert all(path.stat().st_mtime_ns == 1_000_000_000 for path in paths.values())
+    assert [path.read_bytes() for path in sources] == original_sources
+
+    # A matching source key is insufficient if a derivative is absent or corrupt.
+    paths["persistence_detail"].unlink()
+    paths["accuracy_summary"].write_text("corrupt derivative\n")
+    repaired = prepare()
+    for path in repaired.values():
+        assert path.read_bytes() == (reference / path.name).read_bytes()
+
+    # Each source is indexed independently, including byte-only revisions.
+    trials.assign(fixture_revision=1).to_csv(augmented_csv, index=False)
+    changed_trials = prepare()
+    assert set(changed_trials.values()).isdisjoint(repaired.values())
+    blocks.assign(fixture_revision=1).to_csv(block_csv, index=False)
+    changed_blocks = prepare()
+    assert set(changed_blocks.values()).isdisjoint(changed_trials.values())
+    assert all(path.is_file() for path in repaired.values())
+    assert all(path.is_file() for path in changed_trials.values())

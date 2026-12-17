@@ -237,6 +237,50 @@ test_engagement_run_reuse <- function(module, fixture, scratch) {
   invisible(NULL)
 }
 
+# Args: engagement module and scratch directory. Moves raw/mapping inputs
+# away from the processed block CSV and tests seconds, flags and reuse.
+test_engagement_resolved_sources <- function(module, scratch) {
+  fixture_dir <- file.path(scratch, "resolved source fixture")
+  stopifnot(dir.create(fixture_dir))
+  fixture <- make_engagement_runner_fixture(module, fixture_dir)
+  archive <- file.path(fixture_dir, "raw archive")
+  generated <- file.path(fixture_dir, "versioned mapping")
+  stopifnot(dir.create(archive), dir.create(generated))
+  roster <- fixture$roster
+  roster$trial_csv <- file.path(archive, paste0(roster$session, ".csv"))
+  roster$accuracy_detail <- file.path(generated, paste0(roster$session, ".csv"))
+  stopifnot(all(file.rename(fixture$raw_paths, roster$trial_csv)),
+            all(file.rename(fixture$mapping_paths, roster$accuracy_detail)))
+  utils::write.csv(roster, file.path(fixture$cohort_dir, "session_paths.csv"), row.names = FALSE)
+  classification <- write_engagement_classifier_fixture(module, file.path(fixture_dir, "updated classification"),
+                                                        fixture$cohort_dir, roster, fixture$labels)
+  output <- file.path(fixture_dir, "engagement")
+  plan <- module$plan_engagement_request(fixture$cohort_dir, classification, output, fixture$pilot_id, 1L)
+  stopifnot(identical(plan$manifest$raw_path, roster$trial_csv[1L]),
+            identical(plan$manifest$mapping_path, roster$accuracy_detail[1L]),
+            identical(plan$manifest$raw_sha256, module$choice_file_digests(roster$trial_csv[1L])),
+            identical(plan$manifest$mapping_sha256, module$choice_file_digests(roster$accuracy_detail[1L])))
+  fresh <- module$collect_engagement_session(plan, 1L, rerun = FALSE)
+  reused <- module$collect_engagement_session(plan, 1L, rerun = FALSE)
+  flags <- fresh$tables$trial_flags
+  overall <- subset(fresh$tables$session_selections, selection == "all_choices")
+  stopifnot(!fresh$index$reused, reused$index$reused, identical(reused$tables, fresh$tables),
+            overall$n_timed == 9L, overall$median_s == 5, nrow(flags) == 1L,
+            flags$cur_trial == 11L, nzchar(flags$reason),
+            identical(list.files(archive), sort(basename(roster$trial_csv))),
+            identical(list.files(generated), sort(basename(roster$accuracy_detail))))
+
+  # A mapping with the same owners and timed events can still misidentify a
+  # frozen block. A new mapping digest must invalidate the previous result.
+  detail <- utils::read.csv(roster$accuracy_detail[1L])
+  detail$correct_side[detail$block_ix == 1L] <- "right"
+  utils::write.csv(detail, roster$accuracy_detail[1L], row.names = FALSE)
+  updated <- module$plan_engagement_request(fixture$cohort_dir, classification, output, fixture$pilot_id, 1L)
+  stopifnot(updated$manifest$mapping_sha256 != plan$manifest$mapping_sha256)
+  error <- tryCatch(module$collect_engagement_session(updated, 1L, rerun = FALSE), error = identity)
+  stopifnot(inherits(error, "error"), grepl("correct side disagrees", conditionMessage(error)))
+}
+
 # Run only as a standalone test so the fixture writer can also be sourced by
 # the orchestrator to save the synthetic pilot and cohort for report checks.
 if (sys.nframe() == 0L) {
@@ -247,13 +291,14 @@ if (sys.nframe() == 0L) {
   if (!is.function(module$run_context_switch_engagement_batch) || !is.function(module$run_context_switch_engagement)) {
     stop("Missing engagement runner implementation.", call. = FALSE)
   }
-  scratch <- tempfile("context_switch_engagement_runner_", tmpdir = "data")
+  scratch <- tempfile("context_switch_engagement_runner_", tmpdir = ".cache")
   stopifnot(dir.create(scratch))
   tryCatch({
     scratch <- normalizePath(scratch)
     fixture <- make_engagement_runner_fixture(module, scratch)
     test_engagement_dry_run(module, fixture, scratch)
     test_engagement_run_reuse(module, fixture, scratch)
+    test_engagement_resolved_sources(module, scratch)
   }, finally = unlink(scratch, recursive = TRUE))
   cat("All engagement runner tests passed.\n")
 }
