@@ -124,14 +124,20 @@ create_context_switch_report_fixture <- function(root = ".cache/context_switch_r
   report_fixture_write_csv(file.path(choice, "inference.csv"), inference)
 
   # Saved latency values remain seconds; the test checks millisecond display only.
-  latency_inference <- data.frame(endpoint = c("overall_median", "after_omission", "after_reward", "post_omission_minus_reward"),
-    n_paired = 9L, mean_difference_s = c(.05, .19, .007, .183), ci_lower_s = c(-.063, .1, -.01, .1),
-    ci_upper_s = c(.162, .28, .024, .266))
+  latency_inference <- data.frame(endpoint = c("overall_median", "overall_iqr", "first_correct", "after_reward",
+    "after_omission", "after_incorrect", "post_omission_minus_reward"), n_paired = 9L,
+    mean_difference_s = c(.05, .12, .08, .007, .19, .16, .183),
+    ci_lower_s = c(-.063, -.05, -.06, -.01, .1, -.04, .1),
+    ci_upper_s = c(.162, .29, .22, .024, .28, .36, .266))
   report_fixture_write_csv(file.path(engagement, "inference.csv"), latency_inference)
-  report_fixture_write_csv(file.path(engagement, "support.csv"), expand.grid(scope = "paired",
-    label = c("criterion-met", "criterion-unmet"), endpoint = c("overall_median", "after_omission", "after_reward", "post_omission_minus_reward"),
-    measure = c("all_choices", "n_post_omission", "n_post_reward"), stringsAsFactors = FALSE) |>
-      transform(n_mice = 9L, n_sessions = 100L, total_count = 1000L, median_count = 100L, min_count = 10L, max_count = 200L))
+  endpoint_measures <- data.frame(endpoint = c(latency_inference$endpoint, "post_omission_minus_reward"),
+    measure = c("all_choices", "all_choices", "first_correct", "after_reward", "after_omission",
+      "after_incorrect", "n_post_omission", "n_post_reward"))
+  latency_support <- merge(endpoint_measures,
+    data.frame(label = c("criterion-met", "criterion-unmet"), n_sessions = c(18L, 9L)))
+  report_fixture_write_csv(file.path(engagement, "support.csv"), transform(latency_support,
+    scope = "paired", n_mice = 9L, total_count = n_sessions * 100L, median_count = 100L,
+    min_count = 10L, max_count = 150L))
   report_fixture_write_csv(file.path(engagement, "session_counts.csv"), data.frame(mouse = "CT001", session = "s1",
     n_attempts = 50L, n_uncoded = 1L, n_no_choice = 2L, n_incomplete = 0L, n_manual_reward = 0L,
     manual_reward_denominator = 48L, manual_reward_fraction = 0, n_post_omission = 10L, n_post_reward = 12L, label = "criterion-met"))
