@@ -294,6 +294,66 @@ plot_context_switch_engagement <- function(run_dir) {
   paths
 }
 
+# Input: saved session selections keyed by mouse, session, selection and label.
+# Returns one point per finite all-choice session median and one median and
+# type-7 quartile summary per mouse and label. Latencies are seconds and plot_y
+# is an offset row coordinate. Singleton groups have unavailable quartiles.
+engagement_session_cloud_data <- function(selections) {
+  keep <- selections$selection == "all_choices" & is.finite(selections$median_s) &
+    selections$label %in% choice_labels
+  points <- selections[which(keep), c("mouse", "session", "label", "median_s"), drop = FALSE]
+  if (!nrow(points)) stop("No all-choice session medians are available.", call. = FALSE)
+  mice <- sort(unique(points$mouse))
+  points$plot_y <- match(points$mouse, mice) + ifelse(points$label == "criterion-met", 0.18, -0.18)
+
+  grouped_rows <- split(seq_len(nrow(points)), list(points$mouse, points$label), drop = TRUE)
+  groups <- do.call(rbind, lapply(grouped_rows, function(rows) {
+    values <- points$median_s[rows]
+    quartiles <- if (length(values) >= 2L) {
+      stats::quantile(values, c(0.25, 0.75), type = 7L, names = FALSE)
+    } else c(NA_real_, NA_real_)
+    data.frame(points[rows[1L], c("mouse", "label", "plot_y")], median_s = stats::median(values),
+               q1_s = quartiles[1L], q3_s = quartiles[2L])
+  }))
+  list(points = points, groups = groups, mice = mice)
+}
+
+# Input: one completed engagement run directory. Writes a light-background PNG
+# showing session median latencies in seconds and returns its absolute path.
+plot_context_switch_engagement_session_cloud <- function(run_dir) {
+  run <- read_engagement_report_run(run_dir)
+  data <- engagement_session_cloud_data(run$tables$session_selections)
+  positive <- all(data$points$median_s > 0)
+  x_scale <- if (positive) ggplot2::scale_x_log10() else ggplot2::scale_x_continuous()
+  x_label <- if (positive) "Session median latency (seconds, log scale)" else "Session median latency (seconds)"
+  colors <- stats::setNames(classification_group_colors[1:2], choice_labels)
+
+  plot <- ggplot2::ggplot(data$points, ggplot2::aes(x = median_s, y = plot_y, color = label)) +
+    ggplot2::geom_hline(yintercept = seq(0.5, length(data$mice) + 0.5, by = 1),
+                        color = "#e3e3e3", linewidth = 0.3) +
+    ggplot2::geom_point(position = ggplot2::position_jitter(width = 0, height = 0.09, seed = 0L),
+                         size = 1.4, alpha = 0.55) +
+    ggplot2::geom_linerange(data = data$groups, ggplot2::aes(xmin = q1_s, xmax = q3_s),
+                            linewidth = 0.9, na.rm = TRUE, show.legend = FALSE) +
+    ggplot2::geom_point(data = data$groups, shape = 21, fill = "white", size = 3,
+                         stroke = 0.9, show.legend = FALSE) +
+    ggplot2::scale_y_continuous(breaks = seq_along(data$mice), labels = data$mice) +
+    x_scale +
+    ggplot2::scale_color_manual(values = colors, breaks = choice_labels,
+                                labels = c("Criterion met", "Criterion unmet")) +
+    ggplot2::guides(color = ggplot2::guide_legend(override.aes = list(size = 2.7, alpha = 1))) +
+    ggplot2::labs(title = "Session choice latency by mouse",
+                   subtitle = sprintf("%d sessions across %d mice", nrow(data$points), length(data$mice)),
+                   x = x_label, y = NULL, color = NULL,
+                   caption = paste("Each small dot is one session. Open circles show the median across sessions.",
+                                   "Bars span the 25th to 75th percentiles within each mouse and criterion group.",
+                                   sep = "\n")) +
+    classification_plot_theme() +
+    ggplot2::theme(panel.grid.major.y = ggplot2::element_blank())
+  path <- file.path(run$run_dir, "engagement_session_latency_cloud.png")
+  save_engagement_report_plot(plot, path, width = 10, height = 7)
+}
+
 # Input: ggplot object and path with physical dimensions in inches. Writes a
 # 220 dpi PNG with a white background and returns the normalized output path.
 save_engagement_report_plot <- function(plot, path, width, height) {
@@ -343,9 +403,12 @@ save_engagement_companion_table <- function(table, path) {
 
 if (sys.nframe() == 0L) {
   arguments <- commandArgs(TRUE)
-  if (length(arguments) != 2L || !identical(arguments[[1L]], "--run-dir")) {
-    stop("Usage: Rscript --vanilla src/Rcode/plot_context_switch_engagement.R --run-dir <completed-run>",
+  session_cloud <- length(arguments) == 3L && identical(arguments[[3L]], "--session-cloud")
+  if ((!session_cloud && length(arguments) != 2L) || !identical(arguments[[1L]], "--run-dir")) {
+    stop("Usage: Rscript --vanilla src/Rcode/plot_context_switch_engagement.R --run-dir <completed-run> [--session-cloud]",
          call. = FALSE)
   }
-  print(plot_context_switch_engagement(arguments[[2L]]))
+  if (session_cloud) {
+    print(plot_context_switch_engagement_session_cloud(arguments[[2L]]))
+  } else print(plot_context_switch_engagement(arguments[[2L]]))
 }
