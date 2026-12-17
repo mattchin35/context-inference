@@ -247,61 +247,138 @@ collect_heldout_sessions <- function(plan, directory, rerun) {
 }
 
 # Inputs: validated job and rerun flag. Returns its verified result path, SHA,
-# elapsed seconds and reuse flag. A new session cache receives its marker last.
+# elapsed seconds and reuse flag. Fit reuse is independent of score reuse.
 persist_heldout_session <- function(job, rerun) {
   started <- proc.time()[["elapsed"]]
+  rule <- heldout_job_rule(job)
+  cache_key <- c(job$cache_key, list(scoring_format = "heldout_evidence_v2", scoring_rule = rule))
+  identity <- heldout_fit_identity(job$cache_key, job$blocks, job$assignments)
+  fitted <- NULL
   if (!rerun) {
     for (directory in heldout_saved_directories(job$path)) {
       marker <- read_choice_completion(directory, "result.rds")
-      if (is.null(marker) || !identical(marker$cache_key, job$cache_key)) next
+      if (is.null(marker)) next
       path <- file.path(directory, "result.rds")
       result <- tryCatch(readRDS(path), error = function(failure) NULL)
-      if (valid_heldout_session_result(result, job)) {
+      if (identical(marker$cache_key, cache_key) && valid_heldout_session_result(result, job)) {
         return(list(path = path, sha256 = marker$output_sha256[["result.rds"]], reused = TRUE,
                     elapsed = proc.time()[["elapsed"]] - started))
       }
+      if (is.null(fitted) && is.list(result) && identical(marker$cache_key, result$meta$cache_key)) {
+        fitted <- read_compatible_heldout_fit(result, job, identity)
+      }
+    }
+    if (is.null(fitted) && !is.null(job$legacy_result)) {
+      indexed <- job$legacy_result
+      keys <- c("mouse", "session", "result_path", "result_sha256")
+      if (is.data.frame(indexed) && nrow(indexed) == 1L && all(keys %in% names(indexed)) &&
+          identical(as.list(indexed[c("mouse", "session")]), as.list(job$key))) {
+        result <- tryCatch({
+          digest <- unname(heldout_path_hashes(indexed$result_path))
+          if (identical(digest, indexed$result_sha256)) readRDS(indexed$result_path)
+        }, error = function(failure) NULL)
+        fitted <- read_compatible_heldout_fit(result, job, identity)
+      }
     }
   }
-  fit <- fit_heldout_session_labels(job$assignments, job$blocks, job$cache_key$seed)
+  if (is.null(fitted)) {
+    fitted <- fit_heldout_session_labels(job$assignments, job$blocks, job$cache_key$seed)
+    fitted$fitted_at <- Sys.time()
+  }
   result <- c(job[c("blocks", "block_evidence", "assignments", "choice_counts")],
-              list(split_labels = fit$label, inner_folds = fit$inner_folds,
-                   meta = list(generator = "fit_heldout_session_labels", cache_key = job$cache_key,
-                               units = heldout_units(), fitted_at = Sys.time())))
+              list(split_labels = evaluate_tts_rules(fitted$evidence, rule), fit_evidence = fitted$evidence,
+                   inner_folds = fitted$inner_folds,
+                   meta = list(generator = "fit_heldout_session_labels", cache_key = cache_key,
+                               fit_identity = identity, units = heldout_units(), fitted_at = fitted$fitted_at)))
   if (!valid_heldout_session_result(result, job)) stop("Held-out fit returned malformed saved tables.", call. = FALSE)
   directory <- create_heldout_directory(job$path)
   path <- file.path(directory, "result.rds")
   save_tts_cv_rds(result, path)
   digest <- tts_cv_sha256(directory, "result.rds")
-  save_tts_cv_rds(list(cache_key = job$cache_key, output_sha256 = digest), file.path(directory, "complete.rds"))
+  save_tts_cv_rds(list(cache_key = cache_key, output_sha256 = digest), file.path(directory, "complete.rds"))
   list(path = path, sha256 = digest[[1L]], reused = FALSE, elapsed = proc.time()[["elapsed"]] - started)
 }
 
+# Input: scored job with optional single registry row. Returns that validated
+# definition or the built-in default, in registry units.
+heldout_job_rule <- function(job) {
+  rule <- job$rule
+  if (is.null(rule)) return(tts_expanded_session_rules()[1L, ])
+  rule <- validate_tts_rules(rule)
+  if (nrow(rule) != 1L) stop("A held-out job requires one versioned rule.", call. = FALSE)
+  rule
+}
+
+# Inputs: save/job metadata and frozen session blocks and assignments.
+# Returns the estimator identity, keyed split membership and exact numerical
+# inputs used by any split fit. Choice data, rules and exposure ranks do not
+# enter the identity. TTS and nrew are choices and preceding rewarded trials.
+heldout_fit_identity <- function(key, blocks, assignments) {
+  fields <- c("version", "r_version", "glmnet_version", "fit_settings", "mouse", "session", "seed")
+  input_columns <- c("mouse", "session", "block_ix", "row_id", "tts", "nrew", "side")
+  selected <- unique(assignments$row_id[assignments$fit_eligible])
+  inputs <- blocks[match(selected, blocks$row_id), input_columns]
+  inputs$tts <- as.numeric(inputs$tts)
+  inputs$nrew <- as.numeric(inputs$nrew)
+  inputs$side <- as.character(inputs$side)
+  list(estimator = key[fields], assignments = as.list(assignments), training = as.list(inputs))
+}
+
+# Inputs: a checksummed RDS result, current job and independent fit identity.
+# Returns verified evidence/inner folds, including original failures, or NULL
+# when saved results cannot supply compatible evidence.
+read_compatible_heldout_fit <- function(result, job, identity) {
+  if (!is.list(result) || !identical(result$meta$generator, "fit_heldout_session_labels")) return(NULL)
+  saved_identity <- tryCatch(heldout_fit_identity(result$meta$cache_key, result$blocks, result$assignments),
+                             error = function(failure) NULL)
+  if (!identical(saved_identity, identity)) return(NULL)
+  evidence <- result$fit_evidence
+  if (is.null(evidence)) {
+    # The published v1 format includes full-precision fitted features and all
+    # classification-block assignments, allowing the observed features to be restored.
+    if (!identical(result$meta$cache_key$version, "context_switch_heldout_v1") ||
+        !identical(result$meta$cache_key$rule, tts_primary_session_rule())) return(NULL)
+    evidence <- tryCatch(recover_heldout_fit_evidence(result$split_labels, result$assignments, result$blocks),
+                         error = function(failure) NULL)
+  } else if (!identical(result$meta$fit_identity, identity)) return(NULL)
+  if (!valid_heldout_fit_evidence(evidence, result$inner_folds, job)) return(NULL)
+  list(evidence = evidence, inner_folds = result$inner_folds, fitted_at = result$meta$fitted_at)
+}
+
 # Inputs: result list or NULL and its validated session job. Returns logical(1)
-# indicating exact evidence, split keys, seed and attempted-fold coverage.
+# indicating exact scoring input and rule, with compatible fit evidence.
 valid_heldout_session_result <- function(result, job) {
-  if (!is.list(result) || !identical(result$meta$cache_key, job$cache_key)) return(FALSE)
+  rule <- heldout_job_rule(job)
+  cache_key <- c(job$cache_key, list(scoring_format = "heldout_evidence_v2", scoring_rule = rule))
+  if (!is.list(result) || !identical(result$meta$cache_key, cache_key)) return(FALSE)
   for (field in c("blocks", "block_evidence", "assignments", "choice_counts")) {
     if (!identical(result[[field]], job[[field]])) return(FALSE)
   }
-  features <- result$split_labels
-  inner <- result$inner_folds
+  fit <- read_compatible_heldout_fit(result, job, heldout_fit_identity(job$cache_key, job$blocks, job$assignments))
+  !is.null(fit) && identical(result$split_labels, evaluate_tts_rules(fit$evidence, rule))
+}
+
+# Inputs: rule-independent split features, attempted inner folds and current
+# job. Returns logical(1) for owner, fit support, settings and fold coverage.
+valid_heldout_fit_evidence <- function(features, inner, job) {
   keys <- c("mouse", "session", "design", "fold")
-  columns <- c(keys, "seed", "fit_status", "label", "n_fit", "rule_id", "rule_version")
+  columns <- c(keys, "seed", "fit_status", "reason", "n_fit", "n_eligible", "model_formula", "alpha",
+               "lambda_choice", "B", "A", "residual_iqr", names(observed_session_tts(numeric())))
+  settings <- job$cache_key$fit_settings
   if (!is.data.frame(features) || !is.data.frame(inner) || !all(columns %in% names(features)) ||
       !all(c(keys, "row_id", "block_ix", "fold_id") %in% names(inner)) ||
       !identical(as.list(features[keys]), as.list(job$support[keys])) ||
-      !isTRUE(all(features$seed == job$cache_key$seed & features$n_fit == job$support$n_fit)) ||
-      !all(features$rule_id %in% job$cache_key$rule$id & features$rule_version %in% job$cache_key$rule$version) ||
+      !isTRUE(all(features$seed == job$cache_key$seed & features$n_fit == job$support$n_fit &
+                    features$n_eligible == job$support$n_fit & features$model_formula == settings$model_formula &
+                    features$alpha == settings$alpha & features$lambda_choice == settings$lambda_choice)) ||
       !all(features$fit_status %in% c("ok", "fit_error", "insufficient_blocks", "constant_response",
-                                     "missing_side", "insufficient_side_variation")) ||
-      !all(features$label %in% c(choice_labels, "unavailable")) ||
-      !all((features$fit_status == "ok") == (features$label %in% choice_labels))) return(FALSE)
+                                     "missing_side", "insufficient_side_variation"))) return(FALSE)
   attempted <- features[features$fit_status %in% c("ok", "fit_error"), ]
   selected <- job$assignments$fit_eligible &
     heldout_summary_keys(job$assignments, keys) %in% heldout_summary_keys(attempted, keys)
   expected <- job$assignments[selected, c(keys, "row_id", "block_ix")]
   if (!identical(as.list(inner[names(expected)]), as.list(expected))) return(FALSE)
-  folds <- lapply(attempted$n_fit, make_block_cv_folds, seed = job$cache_key$seed, nfolds = 10L)
+  folds <- lapply(attempted$n_fit, make_block_cv_folds, seed = job$cache_key$seed, nfolds = settings$n_inner_folds)
   identical(inner$fold_id, as.integer(unlist(folds)))
 }
 

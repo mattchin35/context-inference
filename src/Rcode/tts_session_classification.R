@@ -11,23 +11,140 @@ tts_primary_session_rule <- function() {
 # and character fit_status and reason. Returns one row with the versioned rule,
 # estimates, logical component flags, label and unavailability reason.
 evaluate_tts_primary_rule <- function(B, A, residual_iqr, fit_status, reason) {
-  rule <- tts_primary_session_rule()
-  estimates <- c(B = B, A = A, residual_iqr = residual_iqr)
-  estimates[!is.finite(estimates)] <- NA_real_
-  passes <- c(slope_pass = abs(estimates[["B"]]) < rule$abs_slope_lt,
-              intercept_pass = estimates[["A"]] <= rule$intercept_le,
-              iqr_pass = estimates[["residual_iqr"]] <= rule$residual_iqr_le)
-  if (fit_status != "ok" || anyNA(passes)) {
-    label <- "unavailable"
-    reason <- if (!is.na(reason) && nzchar(reason)) reason else if (fit_status != "ok") {
-      paste("Saved fit status", fit_status)
-    } else paste("Missing estimate", paste(names(estimates)[is.na(estimates)], collapse = ", "))
-  } else {
-    label <- if (all(passes)) "criterion-met" else "criterion-unmet"
-    reason <- ""
+  evidence <- data.frame(B = B, A = A, residual_iqr = residual_iqr, fit_status = fit_status, reason = reason)
+  evaluated <- evaluate_tts_rules(evidence, tts_expanded_session_rules()[1L, ])
+  evaluated[c("rule_id", "rule_version", "B", "A", "residual_iqr", "slope_pass",
+              "intercept_pass", "iqr_pass", "label", "reason")]
+}
+
+# Inputs: rule definitions with the schema and physical units documented by
+# tts_expanded_session_rules(). Returns canonical columns and unique ID/version
+# keys. The supported location and spread fields come from saved evidence.
+validate_tts_rules <- function(rules) {
+  fields <- names(tts_expanded_session_rules())
+  if (!is.data.frame(rules) || !nrow(rules) || anyDuplicated(names(rules)) || !setequal(names(rules), fields)) {
+    stop("Rules require exactly these columns: ", paste(fields, collapse = ", "), call. = FALSE)
   }
-  data.frame(rule_id = rule$id, rule_version = rule$version, as.list(estimates), as.list(passes),
-             label = label, reason = reason)
+  keys <- rules[c("rule_id", "rule_version")]
+  if (!all(vapply(keys, function(values) {
+    is.character(values) && !anyNA(values) && all(grepl("^[A-Za-z0-9_.-]+$", values))
+  }, logical(1))) || anyDuplicated(keys)) {
+    stop("Rule IDs and versions must form unique nonempty character keys.", call. = FALSE)
+  }
+  if (!is.logical(rules$slope_inclusive) || anyNA(rules$slope_inclusive)) {
+    stop("Rule slope_inclusive must be TRUE or FALSE.", call. = FALSE)
+  }
+  if (!is.character(rules$location_field) || !all(rules$location_field %in% c("A", "median_tts")) ||
+      !is.character(rules$spread_field) || !all(rules$spread_field %in% c("residual_iqr", "observed_iqr", "pct_tts_gt5"))) {
+    stop("Unsupported rule location or spread field.", call. = FALSE)
+  }
+  limits <- rules[c("abs_slope_limit", "location_limit", "spread_limit")]
+  if (!all(vapply(limits, function(values) is.numeric(values) && all(is.finite(values)), logical(1))) ||
+      any(rules$abs_slope_limit < 0 | rules$spread_limit < 0 |
+          (rules$spread_field == "pct_tts_gt5" & rules$spread_limit > 100))) {
+    stop("Rule limits must be finite and within the slope, spread and percent domains.", call. = FALSE)
+  }
+  rules <- rules[fields]
+  rules[names(limits)] <- lapply(limits, as.numeric)
+  rownames(rules) <- NULL
+  rules
+}
+
+# Input: optional rule CSV path. Returns the seven built-in definitions and
+# any additional versions. CSV columns, limits and units match the registry.
+read_tts_rule_registry <- function(path = NULL) {
+  defaults <- tts_expanded_session_rules()
+  if (is.null(path)) return(defaults)
+  supplied <- utils::read.csv(path, colClasses = "character", check.names = FALSE, row.names = NULL)
+  if (!setequal(names(supplied), names(defaults)) || anyDuplicated(names(supplied))) {
+    stop("Rule CSV columns must match the built-in rule definitions.", call. = FALSE)
+  }
+  supplied$slope_inclusive <- c("TRUE" = TRUE, "FALSE" = FALSE)[toupper(supplied$slope_inclusive)]
+  limits <- c("abs_slope_limit", "location_limit", "spread_limit")
+  supplied[limits] <- lapply(supplied[limits], function(values) suppressWarnings(as.numeric(values)))
+  supplied <- validate_tts_rules(supplied)
+  default_keys <- paste(defaults$rule_id, defaults$rule_version, sep = "@")
+  previous <- match(paste(supplied$rule_id, supplied$rule_version, sep = "@"), default_keys)
+  for (index in which(!is.na(previous))) {
+    if (!identical(as.list(supplied[index, ]), as.list(defaults[previous[index], ]))) {
+      stop("Rule definition conflicts with ", default_keys[previous[index]], ".", call. = FALSE)
+    }
+  }
+  validate_tts_rules(rbind(defaults, supplied[is.na(previous), ]))
+}
+
+# Inputs: registry and one character ID/version pair. Returns exactly one
+# verified rule definition with the same limits and units as the registry.
+select_tts_rule <- function(rules, rule_id, rule_version) {
+  rules <- validate_tts_rules(rules)
+  classification_ids(rule_id, "rule ID")
+  classification_ids(rule_version, "rule version")
+  if (length(rule_id) != 1L || length(rule_version) != 1L) stop("Select one rule ID and version.", call. = FALSE)
+  selected <- rules[rules$rule_id == rule_id & rules$rule_version == rule_version, , drop = FALSE]
+  if (nrow(selected) != 1L) stop("Unknown rule ", rule_id, "@", rule_version, ".", call. = FALSE)
+  rownames(selected) <- NULL
+  selected
+}
+
+# Inputs: evidence data.frame with fit_status and reason, optionally owner
+# and split keys, B in choices/reward, locations and IQRs in choices, and
+# integer eligible/slow counts. Rules use the registry schema. Returns one
+# row per evidence row and rule key in evidence order, with component flags.
+evaluate_tts_rules <- function(evidence, rules) {
+  rules <- validate_tts_rules(rules)
+  classification_columns(evidence, c("fit_status", "reason"), "criterion evidence")
+  numeric_fields <- c("B", "A", "residual_iqr", "median_tts", "observed_iqr", "pct_tts_gt5",
+                      "n_eligible", "n_tts_gt5")
+  for (field in numeric_fields) {
+    if (!field %in% names(evidence)) evidence[[field]] <- rep(NA_real_, nrow(evidence))
+    if (!is.numeric(evidence[[field]])) stop("Criterion evidence ", field, " must be numeric.", call. = FALSE)
+    evidence[[field]][!is.finite(evidence[[field]])] <- NA
+  }
+  count <- evidence$n_eligible
+  slow <- evidence$n_tts_gt5
+  valid_count <- is.finite(count) & is.finite(slow) & count > 0 & slow >= 0 & slow <= count &
+    count == floor(count) & slow == floor(slow)
+  failed_fit <- !evidence$fit_status %in% "ok"
+  decisions <- lapply(seq_len(nrow(rules)), function(index) {
+    rule <- rules[index, ]
+    slope <- if (rule$slope_inclusive) abs(evidence$B) <= rule$abs_slope_limit else abs(evidence$B) < rule$abs_slope_limit
+    location <- evidence[[rule$location_field]] <= rule$location_limit
+    spread <- evidence[[rule$spread_field]] <= rule$spread_limit
+    if (rule$spread_field == "pct_tts_gt5") {
+      # Compare the unrounded integer fraction, even if the saved percent is missing.
+      spread <- rep(NA, nrow(evidence))
+      spread[valid_count] <- 100 * slow[valid_count] <= rule$spread_limit * count[valid_count]
+    }
+    required <- c("B", rule$location_field, rule$spread_field)
+    flags <- cbind(slope = slope, intercept = location, spread = spread)
+    missing <- rowSums(is.na(flags)) > 0L
+    unmet <- !(failed_fit | missing) & rowSums(!flags, na.rm = TRUE) > 0L
+    decision <- evidence
+    decision$rule_id <- rep(rule$rule_id, nrow(evidence))
+    decision$rule_version <- rep(rule$rule_version, nrow(evidence))
+    decision$slope_pass <- slope
+    decision$location_pass <- decision$intercept_pass <- location
+    decision$spread_pass <- decision$iqr_pass <- spread
+    decision$label <- rep("criterion-met", nrow(evidence))
+    decision$label[unmet] <- "criterion-unmet"
+    decision$label[failed_fit | missing] <- "unavailable"
+    decision$reason <- rep("", nrow(evidence))
+    decision$reason[failed_fit] <- ifelse(
+      !is.na(evidence$reason[failed_fit]) & nzchar(evidence$reason[failed_fit]), evidence$reason[failed_fit],
+      paste("Saved fit status", evidence$fit_status[failed_fit]))
+    decision$reason[missing & !failed_fit] <- vapply(which(missing & !failed_fit), function(row) {
+      paste("Missing estimate", paste(required[is.na(flags[row, ])], collapse = ", "))
+    }, character(1))
+    decision$failure_combination <- rep(NA_character_, nrow(evidence))
+    decision$failure_combination[unmet] <- vapply(which(unmet), function(row) {
+      paste(colnames(flags)[!flags[row, ]], collapse = "+")
+    }, character(1))
+    decision
+  })
+  labels <- do.call(rbind, decisions)
+  labels <- labels[order(rep(seq_len(nrow(evidence)), times = nrow(rules)), method = "radix"), , drop = FALSE]
+  rownames(labels) <- NULL
+  labels
 }
 
 # Return the seven versioned rules. Input: none. Returns data.frame(7,p) with
@@ -49,54 +166,30 @@ tts_expanded_session_rules <- function() {
 }
 
 # Compute observed evidence and classify it alongside the saved fitted estimates.
-# Args: criterion result and one support row as in classify_tts_session().
-# Returns list(session, labels), one evidence row and seven rule rows in defined
-# order. Observed statistics and fitted spread are in choices, B in choices per
-# rewarded trial, pct_tts_gt5 in percent. Label flags describe each rule's own
-# components; intercept_pass and iqr_pass alias location_pass and spread_pass.
-classify_tts_session_expanded <- function(result, support) {
+# Args: criterion result and one support row as in classify_tts_session(),
+# rule registry and one reference row. Returns list(session, labels) with one
+# evidence row and the requested labels. Units match evaluate_tts_rules().
+classify_tts_session_expanded <- function(result, support, rules = tts_expanded_session_rules(),
+                                          reference = tts_expanded_session_rules()[1L, ]) {
   primary <- classify_tts_session(result, support)
   session <- cbind(primary, observed_session_tts(result$blocks$tts))
-  rules <- tts_expanded_session_rules()
-  labels <- session[rep(1L, nrow(rules)), , drop = FALSE]
-  rownames(labels) <- NULL
-  labels$rule_id <- rules$rule_id
-  labels$rule_version <- rules$rule_version
-  labels$failure_combination <- rep(NA_character_, nrow(rules))
-  labels$location_pass <- labels$spread_pass <- rep(NA, nrow(rules))
+  classify_tts_session_evidence(session, rules, reference)
+}
 
-  for (index in seq_len(nrow(rules))) {
-    rule <- rules[index, , drop = FALSE]
-    slope <- if (rule$slope_inclusive) abs(session$B) <= rule$abs_slope_limit else abs(session$B) < rule$abs_slope_limit
-    location <- session[[rule$location_field]] <= rule$location_limit
-    spread <- session[[rule$spread_field]] <= rule$spread_limit
-    if (rule$spread_field == "pct_tts_gt5") {
-      spread <- if (session$n_eligible > 0L) 100 * session$n_tts_gt5 <= rule$spread_limit * session$n_eligible else NA
-    }
-    flags <- c(slope = slope, intercept = location, spread = spread)
-    labels$slope_pass[index] <- slope
-    labels$location_pass[index] <- labels$intercept_pass[index] <- location
-    labels$spread_pass[index] <- labels$iqr_pass[index] <- spread
-    if (session$fit_status != "ok") {
-      labels$label[index] <- "unavailable"
-      labels$reason[index] <- primary$reason
-    } else if (anyNA(flags)) {
-      labels$label[index] <- "unavailable"
-      required <- c("B", rule$location_field, rule$spread_field)
-      labels$reason[index] <- paste("Missing estimate", paste(required[is.na(flags)], collapse = ", "))
-    } else {
-      labels$label[index] <- if (all(flags)) "criterion-met" else "criterion-unmet"
-      labels$reason[index] <- ""
-      if (!all(flags)) labels$failure_combination[index] <- paste(names(flags)[!flags], collapse = "+")
-    }
+# Inputs: one whole-session evidence row, registry and one reference row.
+# Returns its evidence with the selected reference decision and all rule labels.
+classify_tts_session_evidence <- function(session, rules, reference) {
+  resolved <- select_tts_rule(rules, reference$rule_id, reference$rule_version)
+  if (!identical(resolved, validate_tts_rules(reference))) {
+    stop("Reference rule differs from the registry definition.", call. = FALSE)
   }
-
-  # Keep the primary label and availability wording shared with primary-only runs.
-  labels$label[1L] <- primary$label
-  labels$reason[1L] <- primary$reason
-  session$label <- labels$label[1L]
+  labels <- evaluate_tts_rules(session, rules)
+  selected <- labels$rule_id == reference$rule_id & labels$rule_version == reference$rule_version
+  decision_fields <- c("rule_id", "rule_version", "slope_pass", "intercept_pass", "iqr_pass", "label", "reason")
+  session[decision_fields] <- labels[selected, decision_fields]
   inspection_ids <- c("fitted_primary", "fitted_iqr_325", "slow_15", "slow_18")
-  inspected <- labels$label[match(inspection_ids, labels$rule_id)]
+  first_versions <- labels[labels$rule_version == "1", ]
+  inspected <- first_versions$label[match(inspection_ids, first_versions$rule_id)]
   session$agreement <- if (anyNA(inspected) || any(inspected == "unavailable")) {
     "unavailable"
   } else if (all(inspected == "criterion-met")) {

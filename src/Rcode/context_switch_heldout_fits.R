@@ -1,4 +1,4 @@
-# Fit one primary classification label on the shared rows of each split.
+# Fit criterion evidence on the shared rows of each split.
 
 .heldout_fit_file <- NULL
 .heldout_fit_frame <- NULL
@@ -17,16 +17,18 @@ rm(.heldout_fit_file, .heldout_fit_frame, .heldout_fit_dir)
 # Inputs: one complete split from assign_heldout_blocks(), the session's frozen
 # eligible block data.frame in any order (tts in choices, nrew in preceding
 # rewarded trials), and the nonnegative integer-valued session seed.
-# Returns list(label, inner_folds). label is one split row with counts, fit
-# status and primary classification evidence. inner_folds has the original
-# block keys and integer tuning folds of any attempted fit, even if it failed.
+# Returns list(label, inner_folds, evidence). The primary label is derived
+# from the rule-independent evidence. Inner folds keep original block keys
+# and integer tuning folds of attempted fits, including failures.
 fit_split_label <- function(assignment, blocks, seed) {
   assignment <- validate_heldout_fit_inputs(assignment, blocks, seed, full_session = FALSE)
-  fit_validated_heldout_split(assignment, blocks, as.integer(seed))
+  fitted <- fit_validated_heldout_split(assignment, blocks, as.integer(seed))
+  list(label = evaluate_tts_rules(fitted$evidence, tts_expanded_session_rules()[1L, ]),
+       inner_folds = fitted$inner_folds, evidence = fitted$evidence)
 }
 
 # Inputs: all sixteen assignments for one session, eligible blocks, and
-# session seed as in fit_split_label(). Returns the same two data.frames,
+# session seed as in fit_split_label(). Returns the same three data.frames,
 # stacked in design/fold order, with the same seed for each split.
 fit_heldout_session_labels <- function(assignments, blocks, seed) {
   assignments <- validate_heldout_fit_inputs(assignments, blocks, seed, full_session = TRUE)
@@ -35,15 +37,17 @@ fit_heldout_session_labels <- function(assignments, blocks, seed) {
     selected <- assignments$design == keys$design[index] & assignments$fold == keys$fold[index]
     fit_validated_heldout_split(assignments[selected, ], blocks, as.integer(seed))
   })
-  labels <- do.call(rbind, lapply(results, "[[", "label"))
+  evidence <- do.call(rbind, lapply(results, "[[", "evidence"))
   inner_folds <- do.call(rbind, lapply(results, "[[", "inner_folds"))
-  rownames(labels) <- rownames(inner_folds) <- NULL
-  list(label = labels, inner_folds = inner_folds)
+  rownames(evidence) <- rownames(inner_folds) <- NULL
+  list(label = evaluate_tts_rules(evidence, tts_expanded_session_rules()[1L, ]),
+       inner_folds = inner_folds, evidence = evidence)
 }
 
 # Inputs: one validated split in original block order, frozen eligible TTS
-# rows and session seed as above. Returns one label row and the attempted inner
-# assignments. Estimate units are choices, choices/reward and glmnet penalty.
+# rows and session seed as above. Returns fitted and observed evidence and
+# attempted inner assignments. Estimates use choices,
+# choices/reward and glmnet penalty; observed slow frequency uses percent.
 fit_validated_heldout_split <- function(assignment, blocks, seed) {
   selected <- assignment[assignment$fit_eligible, ]
   training <- blocks[match(selected$row_id, blocks$row_id), ]
@@ -90,14 +94,32 @@ fit_validated_heldout_split <- function(assignment, blocks, seed) {
     }
   }
 
-  decision <- evaluate_tts_primary_rule(summary$average_reward_slope, summary$average_intercept,
-                                        summary$residual_iqr, state$status, state$reason)
   model_fields <- c("model_formula", "model_type", "alpha", "lambda_choice", "lambda_value",
                     "residual_sd", "residual_mad_raw")
-  label <- cbind(key, counts, seed = seed, summary[model_fields], decision, fit_status = state$status,
-                 warnings = paste(unique(warnings), collapse = " | "), side_support)
-  rownames(label) <- rownames(inner) <- NULL
-  list(label = label, inner_folds = inner)
+  evidence <- cbind(key, counts, seed = seed, summary[model_fields],
+                    B = summary$average_reward_slope, A = summary$average_intercept,
+                    residual_iqr = summary$residual_iqr, fit_status = state$status, reason = state$reason,
+                    warnings = paste(unique(warnings), collapse = " | "), side_support,
+                    n_eligible = nrow(training), observed_session_tts(training$tts))
+  rownames(evidence) <- rownames(inner) <- NULL
+  list(evidence = evidence, inner_folds = inner)
+}
+
+# Inputs: verified legacy split_labels and original assignments/blocks. Returns
+# rule-independent evidence in the saved split order; only fit-eligible TTS
+# values (choices) contribute to the integer denominator and observed features.
+recover_heldout_fit_evidence <- function(labels, assignments, blocks) {
+  decisions <- c("rule_id", "rule_version", "slope_pass", "intercept_pass", "iqr_pass",
+                 "location_pass", "spread_pass", "label", "failure_combination")
+  features <- c("n_eligible", names(observed_session_tts(numeric())))
+  fitted <- labels[setdiff(names(labels), c(decisions, features))]
+  observed <- lapply(seq_len(nrow(fitted)), function(index) {
+    selected <- assignments$fit_eligible & assignments$design == fitted$design[index] &
+      assignments$fold == fitted$fold[index]
+    training <- blocks$tts[match(assignments$row_id[selected], blocks$row_id)]
+    cbind(n_eligible = length(training), observed_session_tts(training))
+  })
+  cbind(fitted, do.call(rbind, observed))
 }
 
 # Input: one validated complete assignment. Returns one row of dimensionless
