@@ -342,7 +342,8 @@ render_context_switch_report <- function(data_root, output_root) {
     source_links <- c("- [`sources.csv`](sources.csv) lists each panel's input path and producing function or script.",
       vapply(which(!nzchar(input_manifest$asset)), function(index) {
         row <- input_manifest[index, ]
-        sprintf("- Panel %s: [%s](<%s>) (%s).", row$panel_id, basename(row$input_path), row$input_path, row$producer)
+        sprintf("- Panel %s uses output from `%s`. [%s](<%s>)", row$panel_id,
+          row$producer, basename(row$input_path), row$input_path)
       }, character(1)))
 
     labels <- tables$labels[tables$labels$session %in% report_example_sessions & tables$labels$rule_id == "fitted_primary" &
@@ -399,20 +400,6 @@ render_context_switch_report <- function(data_root, output_root) {
     latency_support_table <- report_markdown_table(c("Endpoint", "Criterion group", "Paired mice", "Sessions", "Timed-trial range"),
       if (length(support_rows)) do.call(rbind, support_rows) else matrix(character(), ncol = 5L))
 
-    # Input: component measure ID. Returns its support counts for each label.
-    subtraction_counts <- function(measure) {
-      selected <- tables$latency_support[tables$latency_support$scope == "paired" &
-        tables$latency_support$endpoint == "post_omission_minus_reward" &
-        tables$latency_support$measure == measure & tables$latency_support$label %in% c("criterion-met", "criterion-unmet"), ]
-      paste(vapply(c("criterion-met", "criterion-unmet"), function(label) {
-        row <- selected[selected$label == label, ]
-        if (nrow(row) != 1L) return(paste(label, "unavailable"))
-        sprintf("%s %d mice / %d sessions / %d-%d trials", label, row$n_mice, row$n_sessions, row$min_count, row$max_count)
-      }, character(1)), collapse = "; ")
-    }
-    subtraction_support <- paste("Post-omission components:", subtraction_counts("n_post_omission"),
-      "Post-reward components:", subtraction_counts("n_post_reward"), sep = " ")
-
     heldout_average <- tables$split_inference[tables$split_inference$design == "five_fold" &
       tables$split_inference$portion == "heldout" & tables$split_inference$contrast == "average" &
       tables$split_inference$outcome %in% outcome_order, ]
@@ -420,21 +407,22 @@ render_context_switch_report <- function(data_root, output_root) {
     reference_average <- tables$reference_inference[tables$reference_inference$contrast == "average" &
       tables$reference_inference$outcome %in% outcome_order, ]
     reference_average <- reference_average[match(outcome_order, reference_average$outcome), ]
-    split_effect_text <- sprintf("Whole-session four-choice averages were %s and %s pp; five-fold held-out averages were %s and %s pp (persistence, accuracy).",
+    split_effect_text <- sprintf("Whole-session four-choice averages were %s and %s pp for persistence and accuracy, respectively. Five-fold held-out averages were %s and %s pp.",
       report_format_signed(reference_average$mean_pp[1L]), report_format_signed(reference_average$mean_pp[2L]),
       report_format_signed(heldout_average$mean_pp[1L]), report_format_signed(heldout_average$mean_pp[2L]))
 
     lines <- c(
       "# Context switching across fitted session groups", "",
       "## Study question and cohort", "",
-      sprintf("Do mice classified by a fitted reward-slope and residual rule differ in their choices after a side switch? This first-pass report covers %d mice (%s) and %d whole-session observations (%d criterion met, %d unmet), then follows with held-out and omission checks. Sessions are the analysis units within each mouse and label; inference pairs mice.",
+      sprintf("How do choices after a side switch differ between criterion-met and criterion-unmet sessions? The whole-session analysis covers %d mice (%s) and %d sessions (%d criterion met, %d unmet). Each session receives equal weight within its mouse and group. Inference pairs mice.",
         length(mice), paste(mice, collapse = ", "), session_total, sum(met, na.rm = TRUE), sum(unmet, na.rm = TRUE)), "",
       "## Figure 1. Trials to switch and model selection", "",
       "### 1A. Define trials to switch", "",
-      "![Trial strip for the worked side switch](1A.png)", "For CT024 on June 9, Block 3 begins at trial 9. Trial 12 is the first correct choice; trial 13 is an error at post-anchor choice 1 and supplies a post-omission latency observation. Trials to switch counts choices from block entry up to, but not including, the first correct choice. The strip shows the previous and new correct sides, choices, correctness, reward, block entry, first correct choice and next choice.", "",
+      "![Trial strip for the worked side switch](1A.png)", "",
+      "For CT024 on June 9, block 3 began at trial 9 after one reward in the preceding block. The first three choices were to the previous side, giving a trials-to-switch count of three. The first correct choice at trial 12 sets the accuracy anchor even though it was unrewarded. Trial 13 supplies both an error at choice 1 and a post-omission latency observation.", "",
       "### 1B-C. Choose the session model", "",
-      "![Held-out RMSE weighting comparison](rmse_weightings.png)", "![Session RMSE by model](session_rmse_by_model.png)",
-      sprintf("Ten-fold held-out predictions in the same sessions had equal-session RMSE of %.3f choices for pooled M5 and %.3f for M3. The six other candidate models span %.3f choices. Their small differences support using the simpler M3 characterization without extra terms. All candidates include reward count and side; M3 shares a session-specific reward slope across sides.",
+      "![Held-out RMSE weighting comparison](rmse_weightings.png)", "", "![Session RMSE by model](session_rmse_by_model.png)", "",
+      sprintf("Ten-fold held-out predictions in the same sessions had equal-session RMSE of %.3f choices for pooled M5 and %.3f for M3. The six mixed models span %.3f choices. Their small differences support using the simpler M3 for characterization. All candidates include reward count and side. M3 uses a session-specific reward slope shared across sides.",
         tables$model_scores$rmse_equal_session[match("M5", tables$model_scores$model_id)],
         tables$model_scores$rmse_equal_session[match("M3", tables$model_scores$model_id)],
         diff(range(mixed_rmse, na.rm = TRUE))), "",
@@ -443,43 +431,43 @@ render_context_switch_report <- function(data_root, output_root) {
       sprintf("The June 9 session fit is tts ~ nrew + side. Both flat lines equal 1.62 choices and are drawn over each side's saved reward range. The plot summarizes %d eligible blocks at %d occupied side/reward/TTS coordinates. Block 3 is highlighted.",
         nrow(worked_blocks), nrow(occupied_fit_coordinates)), "",
       "### 2B. Choose the penalty", "", "![Paired reward slopes by penalty](2B.png)",
-      sprintf("The horizontal and vertical axes are paired signed reward slopes in choices per previous rewarded trial. Of %d paired sessions, %d pass at lambda.min and %d at lambda.1se; %d %s are at (0,0). lambda.min is the CV-error minimum; lambda.1se is the strongest penalty within one standard error. Stronger shrinkage moved %d sessions inside the strict abs(B) < 0.5 cutoff, motivating lambda.min for characterization.",
-        nrow(paired_slopes), sum(minimum_pass), sum(one_se_pass), zero_pairs, if (zero_pairs == 1L) "pair" else "pairs", sum(!minimum_pass & one_se_pass)), "",
+      sprintf("The horizontal and vertical axes show paired signed reward slopes in choices per previous reward. Of %d paired sessions, %d pass at `lambda.min` and %d at `lambda.1se`. The origin represents %d sessions. `lambda.min` minimizes cross-validation error. `lambda.1se` uses the strongest penalty within one standard error of the minimum. Stronger shrinkage moved %d sessions inside the strict `abs(B) < 0.5` cutoff, motivating `lambda.min` for characterization.",
+        nrow(paired_slopes), sum(minimum_pass), sum(one_se_pass), zero_pairs, sum(!minimum_pass & one_se_pass)), "",
       "## Figure 3. Apply and count the criterion", "",
       "### 3A. Apply the criterion", "", "![Rule features and worked sessions](3A.png)",
-      paste(rule_text, "June 1 is the closest preceding unmet session; only residual IQR exceeded its cutoff. Pass requires abs(B) < 0.5, A <= 4 choices and residual IQR <= 3 choices."), "",
-      "### 3B. Count the sessions", "", table_3b,
-      "The unavailable-label rows are omitted. Totals are calculated from the saved per-mouse counts.", "",
+      paste(rule_text, "June 1 is the closest preceding unmet session. Only its residual IQR exceeded the cutoff. The rule requires `abs(B) < 0.5` choices per reward, `A <= 4` choices and `residual IQR <= 3` choices."), "",
+      "### 3B. Count the sessions", "", table_3b, "",
       "## Figure 4A-B. Recorded task exposure", "",
       "### 4A. Session positions", "", "![Recorded session order by mouse](4A.png)",
       "Each point is one session at its recorded within-mouse position.", "",
       "### 4B. Paired within-mouse shifts", "", "![Met-minus-unmet shifts in session order](4B.png)",
-      sprintf("The cohort diamond is the median shift, %+.1f positions; its bar spans the middle half, %+.1f to %+.1f. Mean paired shift is %+.2f (95%% CI %+.2f to %+.2f). Gaps limit interpretation as training exposure.",
+      sprintf("Each mouse contributes its median session position for criterion met minus its median for criterion unmet. The diamond marks the median shift of %+.1f positions. The bar spans the middle half of the shifts from %+.1f to %+.1f. The mean paired shift was %+.2f positions (95%% CI %+.2f to %+.2f). Gaps in the records limit how well session order measures training exposure.",
         order_row$median_difference, order_row$q1_difference, order_row$q3_difference, order_row$mean_difference,
         order_row$ci_lower, order_row$ci_upper), "",
       "## Figure 5. Choice behavior at the two anchors", "",
       "### 5A-B. Cohort curves and paired mice", "", "![Choice outcomes by criterion group](choice_comparison_cohort.png)",
       "![Paired mouse choice differences](paired_mouse_differences.png)",
-      "The fitted cohort rule defines the two groups. The shaded cohort band is plus or minus one sample SD across paired mouse values. Retention is the fraction of starting blocks still contributing. Accuracy position 0 is the first-correct-choice anchor; later denominators are blocks reaching each position. Whole-session group values weight sessions equally within mouse and label. See Figure 1A for the anchor and S1-S2 for held-out and omission checks.", "",
+      "The shaded cohort band spans one sample SD on either side of each mean across paired mice. Retention gives the fraction of starting blocks still contributing. Accuracy position 0 marks the first correct choice. At later positions, accuracy uses the blocks that reached that position. The rule was calibrated in this cohort and shares the first-correct choice with the persistence outcome. See Figure 1A for the anchors and S1-S2 for held-out and omission checks.", "",
       "### 5C. Four-choice average differences by mouse", "", "![Mouse differences in four-choice averages](5C.png)",
       paste("Each point is one mouse's criterion-met minus criterion-unmet average over choices 1-4, in percentage points.", average_text), "",
-      "### 5D. Paired inference", "", table_5d,
-      "These selected contrasts are exploratory. Each outcome is a separate five-test family. The primary p-value is the paired t test with Holm adjustment; exact signed-rank p-values with Holm adjustment are secondary. Intervals are pointwise 95% t intervals.", "",
+      "### 5D. Paired inference", "", table_5d, "",
+      "The tests were selected after exploratory analysis. Each outcome is a separate five-test family. The primary p-value comes from the Holm-adjusted paired t test. The secondary p-value comes from the Holm-adjusted exact signed-rank test. Intervals are pointwise 95% t intervals.", "",
       "## Figure 6A-C. Choice latency", "",
       "### 6A-C. Latency summaries", "", "![Latency by group across endpoints](engagement_cohort_overview.png)",
       "![Paired mouse latency differences](engagement_mouse_differences.png)",
       "![Individual session median latency cloud](engagement_session_latency_cloud.png)",
-      "Companion clouds: [after omission](engagement_session_latency_cloud_after_omission.png) and [after reward](engagement_session_latency_cloud_after_reward.png).",
-      sprintf("Trial-start-to-unassisted-choice latency. The mean paired overall-median difference was %s (met minus unmet; pointwise 95%% t interval %s to %s); after omission %s; after reward %s; within-session omission-minus-reward %s. Positive differences indicate longer latency in criterion-met sessions. %s. Bars show each mouse/label group's session-median middle half. Excluded trials: %d uncoded and %d with no choice. Groups differ in recorded exposure and preceding-outcome mix; engagement is one possible explanation for an association.",
+      "", "Companion clouds show session medians [after omission](engagement_session_latency_cloud_after_omission.png) and [after reward](engagement_session_latency_cloud_after_reward.png).", "",
+      sprintf("Choice latency runs from trial start to an unassisted choice. The mean paired difference for overall median latency was %s (criterion met minus criterion unmet, pointwise 95%% t interval %s to %s). It was %s after a correct omission and %s after a rewarded correct choice. The paired difference for the within-session omission-minus-reward contrast was %s. The lines in the paired overview connect the two group means for each mouse. In the clouds, dots are session medians and bars span their middle half within each mouse and group. The latency analysis excluded %d uncoded trials and %d trials with no choice. Groups differ in recorded exposure and in the mix of preceding outcomes. Engagement is one possible explanation for the latency association.",
         report_format_ms(primary_latency$mean_difference_s), report_format_ms(primary_latency$ci_lower_s), report_format_ms(primary_latency$ci_upper_s),
         report_format_ms(omission_latency$mean_difference_s), report_format_ms(reward_latency$mean_difference_s),
-        report_format_ms(subtraction_latency$mean_difference_s), paste0(subtraction_support, "."), excluded_uncoded, excluded_no_choice), "",
+        report_format_ms(subtraction_latency$mean_difference_s), excluded_uncoded, excluded_no_choice), "",
+      "The table gives paired support and per-session trial-count ranges. The omission-minus-reward contrast lists its two component counts separately.", "",
       latency_support_table, "",
       "## Supporting Figure S1. Shared and held-out blocks", "",
       "### S1A. Whole-session and five-fold effects", "", "![Choice effects by choice position](effect_estimates.png)",
       "### S1B. Split estimates", "", "![Whole-session reference and split estimates](S1B.png)",
       "[Behavioral curves](behavioral_curves.png)",
-      paste("The whole-session reference uses its own labels. Shared and held-out blocks within each fold use the same fold labels. Scoring held-out blocks checks behavior on blocks not used to set those labels.", split_effect_text), "",
+      paste("Bars mark pointwise 95% intervals. The whole-session reference uses its own labels. Shared and held-out blocks within each fold use the same fold labels. Scoring held-out blocks checks behavior on separate blocks from those used to set the labels.", split_effect_text), "",
       "## Supporting Figure S2. Robustness checks", "",
       "### S2A. Omission checks", "", "![Mouse and session omission estimates](S2A.png)",
       "Each facet shows a full reference, nine leave-one-mouse estimates, and the four-early-session omission. Leave-one-mouse denominators count eight remaining mice; the four-session omission retains nine mice. The omitted sessions are CT016 April 17 and 20 and CT017 April 16 and 17.", "",

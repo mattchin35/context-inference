@@ -9,6 +9,8 @@ for (.report_source_frame in rev(sys.frames())) {
 source(file.path(.report_source_dir, "plot_tts_session_classification.R"), local = TRUE)
 rm(.report_source_frame, .report_source_dir)
 
+report_group_names <- stats::setNames(c("Criterion met", "Criterion unmet", "Unavailable"), classification_groups)
+
 # Args: trials has one row per trial from the worked session, with integer
 # cur_trial and cur_block, state_int and action (0 = right, 1 = left), and
 # binary correct and reward. CSV side codes may be character if the session
@@ -38,15 +40,16 @@ plot_report_trial_strip <- function(trials, block_ix) {
     ggplot2::geom_text(ggplot2::aes(label = choice), y = 3, fontface = "bold") +
     ggplot2::geom_text(ggplot2::aes(label = correctness), y = 2) +
     ggplot2::geom_text(ggplot2::aes(label = ifelse(reward == 1L, "Rewarded", "Unrewarded")), y = 1) +
-    ggplot2::geom_text(data = annotations, ggplot2::aes(label = label), y = 3.68, fontface = "bold") +
+    ggplot2::geom_text(data = annotations, ggplot2::aes(y = 3.68, label = label), fontface = "bold") +
     ggplot2::scale_fill_manual(values = c("Before switch" = "#F5E7DA",
       "First correct" = "#D5E9F4", "Following choices" = "#F0F2F4"), guide = "none") +
     ggplot2::scale_x_continuous(breaks = shown$cur_trial) +
-    ggplot2::scale_y_continuous(breaks = 1:3, labels = c("Reward", "Correctness", "Choice")) +
+    ggplot2::scale_y_continuous(breaks = 1:3, labels = c("Reward", "Correctness", "Choice"),
+      expand = ggplot2::expansion(mult = c(.05, .12))) +
     ggplot2::labs(x = "Recorded trial", y = NULL,
       subtitle = sprintf("Previous correct side: %s    New correct side: %s",
                          side_names[match(previous, 0:1)], side_names[match(block$state_int[1L], 0:1)]),
-      caption = sprintf("Trials to switch (TTS): %d choices before the first correct choice.", tts)) +
+      caption = sprintf("Trials to switch (TTS) was %d choices.", tts)) +
     classification_plot_theme() +
     ggplot2::theme(panel.grid = ggplot2::element_blank(),
       panel.border = ggplot2::element_blank(), axis.ticks.y = ggplot2::element_blank())
@@ -104,7 +107,7 @@ plot_report_penalty_slopes <- function(features) {
     ggplot2::geom_vline(xintercept = c(-.5, .5), colour = "#4F5862", linetype = "dashed") +
     ggplot2::geom_hline(yintercept = c(-.5, .5), colour = "#4F5862", linetype = "dashed") +
     ggplot2::geom_point(ggplot2::aes(size = n_pairs), colour = classification_group_colors[1L], alpha = .75) +
-    ggplot2::geom_label(data = origin, ggplot2::aes(label = paste(n_pairs, "pairs")), hjust = -.2, vjust = -1) +
+    ggplot2::geom_label(data = origin, ggplot2::aes(label = paste(n_pairs, "pairs")), hjust = -.2, vjust = 1.8) +
     ggplot2::coord_equal(xlim = limits, ylim = limits) +
     ggplot2::scale_size_area(max_size = 7, name = "Sessions at point") +
     ggplot2::labs(x = "lambda.min slope (choices per previous reward)",
@@ -140,7 +143,7 @@ plot_report_rule_features <- function(features, cutoffs, example_ids) {
       size = 3.1, stroke = .85, colour = "#272B30") +
     ggplot2::facet_wrap(~panel, scales = "free_y") +
     ggplot2::scale_x_continuous(breaks = seq_along(classification_groups),
-      labels = classification_group_names, expand = ggplot2::expansion(add = .3)) +
+      labels = unname(report_group_names), expand = ggplot2::expansion(add = .3)) +
     classification_color_scale() +
     ggplot2::scale_fill_manual(values = stats::setNames(classification_group_colors, classification_groups)) +
     ggplot2::guides(colour = "none", fill = "none") +
@@ -156,7 +159,8 @@ plot_report_timeline <- function(points) {
   points$mouse <- factor(points$mouse, levels = rev(sort(unique(points$mouse))))
   ggplot2::ggplot(points, ggplot2::aes(x = session_order, y = mouse, colour = label)) +
     ggplot2::geom_point(size = 2.5) +
-    classification_color_scale() +
+    ggplot2::scale_colour_manual(values = stats::setNames(classification_group_colors, classification_groups),
+      breaks = classification_groups, labels = report_group_names) +
     ggplot2::labs(x = "Recorded session position within mouse", y = NULL, colour = NULL) +
     classification_plot_theme()
 }
