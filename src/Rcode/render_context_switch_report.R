@@ -21,7 +21,7 @@ source(file.path(report_renderer_dir, "plot_context_switch_report_main.R"), loca
 source(file.path(report_renderer_dir, "plot_context_switch_report_support.R"), local = TRUE)
 source(file.path(report_renderer_dir, "plot_tts_session_order.R"), local = TRUE)
 
-report_version <- "context_switch_report_v1"
+report_version <- "context_switch_report_v2"
 report_example_sessions <- c("CT024_2026-06-09_143852", "CT024_2026-06-01_155121")
 
 # Input: data_root path to contextProjectData. Returns fixed source paths keyed
@@ -242,10 +242,11 @@ render_context_switch_report <- function(data_root, output_root) {
       }
     }
 
-    plot_paths <- c(`1A` = "1A.png", `2A` = "2A.png", `2B` = "2B.png", `3A` = "3A.png",
+    plot_paths <- c(`1A` = "1A.png", `2A_combined` = "2A_combined.png", `2A` = "2A.png", `2B` = "2B.png", `3A` = "3A.png",
       `4A` = "4A.png", `4B` = "4B.png", `5C` = "5C.png", `S1B` = "S1B.png", `S2A` = "S2A.png")
     plots <- list(
       `1A` = plot_report_trial_strip(tables$trials, 3L),
+      `2A_combined` = plot_report_example_fit(tables$session_plot_data, 3L, by_side = FALSE),
       `2A` = plot_report_example_fit(tables$session_plot_data, 3L),
       `2B` = plot_report_penalty_slopes(tables$criterion_features),
       `3A` = plot_report_rule_features(tables$exposure_source, tables$exposure_cutoffs, report_example_sessions),
@@ -255,7 +256,7 @@ render_context_switch_report <- function(data_root, output_root) {
       `S1B` = plot_report_split_averages(tables$reference_inference, tables$split_inference),
       `S2A` = plot_report_omissions(tables$influence, tables$omissions)
     )
-    dimensions <- list(`1A` = c(10, 3.8), `2A` = c(9, 5), `2B` = c(7.5, 6.5), `3A` = c(9, 5.5),
+    dimensions <- list(`1A` = c(10, 3.8), `2A_combined` = c(9, 5), `2A` = c(9, 5), `2B` = c(7.5, 6.5), `3A` = c(9, 5.5),
       `4A` = c(8, 5), `4B` = c(8, 6), `5C` = c(9, 6), `S1B` = c(11, 6), `S2A` = c(11, 8))
     for (panel in names(plots)) {
       report_save_plot(plots[[panel]], file.path(stage, plot_paths[[panel]]), dimensions[[panel]][1L], dimensions[[panel]][2L])
@@ -422,13 +423,20 @@ render_context_switch_report <- function(data_root, output_root) {
       "For CT024 on June 9, block 3 began at trial 9 after one reward in the preceding block. The first three choices were to the previous side, giving a trials-to-switch count of three. The first correct choice at trial 12 sets the accuracy anchor even though it was unrewarded. Trial 13 supplies both an error at choice 1 and a post-omission latency observation.", "",
       "### 1B-C. Choose the session model", "",
       "![Held-out RMSE weighting comparison](rmse_weightings.png)", "", "![Session RMSE by model](session_rmse_by_model.png)", "",
-      sprintf("Ten-fold held-out predictions in the same sessions had equal-session RMSE of %.3f choices for pooled M5 and %.3f for M3. The six mixed models span %.3f choices. Their small differences support using the simpler M3 for characterization. All candidates include reward count and side. M3 uses a session-specific reward slope shared across sides.",
+      "The three weightings use the same held-out block predictions. Each takes the square root after averaging squared errors, so RMSE is in choices.", "",
+      "- **Equal session.** Average squared errors within each session, then give each session equal weight. Mice with more sessions contribute more.",
+      "- **Pooled blocks.** Give each block equal weight across the cohort. Sessions with more blocks contribute more.",
+      "- **Equal mouse.** Average squared errors within each session, then give sessions equal weight within each mouse. Give each mouse equal weight in the final average.", "",
+      sprintf("Equal-session RMSE was %.3f choices for M5, which fits one model across all sessions, and %.3f for M3. This is the primary CV score. The six mixed models span %.3f choices on that score. Their small differences support using the simpler M3 for characterization. All candidates include reward count and side. M3 uses a session-specific reward slope shared across sides.",
         tables$model_scores$rmse_equal_session[match("M5", tables$model_scores$model_id)],
         tables$model_scores$rmse_equal_session[match("M3", tables$model_scores$model_id)],
         diff(range(mixed_rmse, na.rm = TRUE))), "",
       "## Figure 2. Characterize independent session fits", "",
-      "### 2A. Independent session fit", "", "![Worked session fit by correct side](2A.png)",
-      sprintf("The June 9 session fit is tts ~ nrew + side. Both flat lines equal 1.62 choices and are drawn over each side's saved reward range. The plot summarizes %d eligible blocks at %d occupied side/reward/TTS coordinates. Block 3 is highlighted.",
+      "### 2A. Independent session fit", "",
+      "![Worked session fit with blocks from both sides on one set of axes](2A_combined.png)", "",
+      sprintf("The combined view shows all %d eligible blocks from CT024's June 9 session. Point size counts blocks at each exact reward/TTS coordinate across both sides. The ring marks block 3.", nrow(worked_blocks)), "",
+      "![The same worked session fit split by correct side](2A.png)", "",
+      sprintf("The side panels show where left- and right-correct blocks fall when points overlap in the combined view. Both views use the same fit (`tts ~ nrew + side`), which allows a different intercept by side and shares one reward slope. In this session the fitted lines are flat at 1.62 choices and overlap over their common reward range. Each line spans its side's observed reward range. The side panels show %d blocks at %d distinct side/reward/TTS coordinates.",
         nrow(worked_blocks), nrow(occupied_fit_coordinates)), "",
       "### 2B. Choose the penalty", "", "![Paired reward slopes by penalty](2B.png)",
       sprintf("The horizontal and vertical axes show paired signed reward slopes in choices per previous reward. Of %d paired sessions, %d pass at `lambda.min` and %d at `lambda.1se`. The origin represents %d sessions. `lambda.min` minimizes cross-validation error. `lambda.1se` uses the strongest penalty within one standard error of the minimum. Stronger shrinkage moved %d sessions inside the strict `abs(B) < 0.5` cutoff, motivating `lambda.min` for characterization.",

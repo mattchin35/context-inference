@@ -59,8 +59,9 @@ plot_report_trial_strip <- function(trials, block_ix) {
 # model_formula, lambda_choice, and either block_ix or a side-specific endpoint
 # (row_type is block or fit_line). nrew counts previous-block rewards. tts and
 # predicted_tts are choices. block_ix is the integer block to highlight.
-# Returns a ggplot with fixed scales across the two correct-side facets.
-plot_report_example_fit <- function(plot_rows, block_ix) {
+# by_side is a logical scalar. Returns a ggplot with shared axes across
+# correct-side facets, or a single panel counting all blocks at each coordinate.
+plot_report_example_fit <- function(plot_rows, block_ix, by_side = TRUE) {
   additive <- plot_rows[plot_rows$model_formula == "rewards_plus_side" &
                           plot_rows$lambda_choice == "lambda.min", ]
   additive$side <- factor(additive$side, levels = c("left", "right"),
@@ -68,18 +69,20 @@ plot_report_example_fit <- function(plot_rows, block_ix) {
   blocks <- additive[additive$row_type == "block", ]
   fit <- additive[additive$row_type == "fit_line", ]
   highlight <- blocks[blocks$block_ix == block_ix, ]
-  counts <- stats::aggregate(list(n_blocks = rep(1L, nrow(blocks))),
-                             blocks[c("side", "nrew", "tts")], sum)
-  ggplot2::ggplot(counts, ggplot2::aes(x = nrew, y = tts)) +
-    ggplot2::geom_line(data = fit, ggplot2::aes(y = predicted_tts), colour = "#343B43", linewidth = .9) +
+  coordinates <- if (by_side) c("side", "nrew", "tts") else c("nrew", "tts")
+  counts <- stats::aggregate(list(n_blocks = rep(1L, nrow(blocks))), blocks[coordinates], sum)
+  plot <- ggplot2::ggplot(counts, ggplot2::aes(x = nrew, y = tts)) +
+    ggplot2::geom_line(data = fit, ggplot2::aes(y = predicted_tts, group = side),
+      colour = "#343B43", linewidth = .9) +
     ggplot2::geom_point(ggplot2::aes(size = n_blocks), colour = classification_group_colors[1L], alpha = .8) +
     ggplot2::geom_point(data = highlight, shape = 1, size = 8, stroke = 1, colour = "#272B30") +
     ggplot2::geom_text(data = highlight, ggplot2::aes(label = paste("Block", block_ix)),
       hjust = -.3, vjust = -1, colour = "#272B30") +
-    ggplot2::facet_wrap(~side) +
     ggplot2::scale_size_area(max_size = 6, name = "Blocks at point") +
     ggplot2::labs(x = "Previous-block rewards", y = "Trials to switch (choices)") +
     classification_plot_theme()
+  if (by_side) plot <- plot + ggplot2::facet_wrap(~side)
+  plot
 }
 
 # Args: features is features.csv with mouse, session, status, model_formula,
