@@ -162,8 +162,13 @@ resolve_context_switch_cohort <- function(request) {
     stop("Pilot session is outside the selected roster: ", request$pilot, call. = FALSE)
   }
   scoped <- context_switch_scoped_roster(roster, request$pilot)
+  replay <- !is.null(previous) && !request$refresh
+  if (replay) {
+    sources <- resolve_context_switch_trial_copies(scoped, previous$manifest, directory)
+    scoped <- sources$roster
+  }
   check_context_switch_trial_files(scoped)
-  manifest <- if (is.null(previous) || request$refresh) context_switch_source_manifest(roster) else previous$manifest
+  manifest <- if (replay) sources$manifest else context_switch_source_manifest(roster)
   status <- context_switch_input_status(scoped, manifest, historical_replay)
   if (is.null(previous) || request$refresh) directory <- NULL
   list(request = request, cohort_root = cohort_root, history = history, roster = roster,
@@ -294,6 +299,29 @@ context_switch_owner_paths <- function(roster) {
 context_switch_scoped_roster <- function(roster, pilot) {
   if (is.null(pilot)) return(roster)
   roster[roster$session == pilot, , drop = FALSE]
+}
+
+# Inputs: scoped owner roster, pinned long manifest and absolute replay path.
+# Returns effective roster and manifest paths. A saved raw trial file qualifies
+# only if it has the pinned SHA-256 and the original path is missing or changed.
+resolve_context_switch_trial_copies <- function(roster, manifest, directory) {
+  copies <- file.path(directory, "trials", paste0(roster$session, "_trials.csv"))
+  candidates <- which(file.exists(copies) & !dir.exists(copies))
+  if (length(candidates)) {
+    trial_rows <- which(manifest$kind == "trial")
+    indices <- trial_rows[match(roster$session[candidates], manifest$session[trial_rows])]
+    pinned <- manifest$sha256[indices]
+    copied <- context_switch_path_hashes(copies[candidates])
+    verified <- which(!is.na(pinned) & !is.na(copied) & copied == pinned)
+    candidates <- candidates[verified]
+    indices <- indices[verified]
+    pinned <- pinned[verified]
+    live <- context_switch_path_hashes(roster$trial_csv[candidates])
+    replace <- is.na(live) | live != pinned
+    roster$trial_csv[candidates[replace]] <- copies[candidates[replace]]
+    manifest$path[indices[replace]] <- copies[candidates[replace]]
+  }
+  list(roster = roster, manifest = manifest)
 }
 
 # Input: scoped roster with expected original trial paths. Returns NULL or one
