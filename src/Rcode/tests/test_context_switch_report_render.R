@@ -128,8 +128,19 @@ create_context_switch_report_fixture <- function(root = ".cache/context_switch_r
     "after_omission", "after_incorrect", "post_omission_minus_reward"), n_paired = 9L,
     mean_difference_s = c(.05, .12, .08, .007, .19, .16, .183),
     ci_lower_s = c(-.063, -.05, -.06, -.01, .1, -.04, .1),
-    ci_upper_s = c(.162, .29, .22, .024, .28, .36, .266))
+    ci_upper_s = c(.162, .29, .22, .024, .28, .36, .266),
+    family = c("primary", rep("secondary", 6)), d_z = c(.4, .3, .6, .2, 1.2, .5, 1.3),
+    p_t_raw = c(.1, .6, .3, .9, .005, .2, .002),
+    p_wilcoxon_raw = c(.095, .65, .35, .94, .007, .22, .003))
+  for (method in c("t", "wilcoxon")) {
+    raw <- latency_inference[[paste0("p_", method, "_raw")]]
+    latency_inference[[paste0("p_", method, "_holm")]] <- c(raw[1L], stats::p.adjust(raw[-1L], "holm"))
+  }
   report_fixture_write_csv(file.path(engagement, "inference.csv"), latency_inference)
+  latency_mice <- merge(data.frame(mouse = sprintf("CT%03d", 1:9), mean_unmet_s = (1:9) / 20),
+                        latency_inference[c("endpoint", "mean_difference_s")])
+  report_fixture_write_csv(file.path(engagement, "mouse_differences.csv"), transform(latency_mice,
+    mean_met_s = mean_unmet_s + mean_difference_s, difference_s = mean_difference_s, n_met = 2L, n_unmet = 1L))
   endpoint_measures <- data.frame(endpoint = c(latency_inference$endpoint, "post_omission_minus_reward"),
     measure = c("all_choices", "all_choices", "first_correct", "after_reward", "after_omission",
       "after_incorrect", "n_post_omission", "n_post_reward"))
@@ -238,7 +249,7 @@ test_context_switch_report_render <- function() {
       !any(vapply(companions, function(name) grepl(paste0("!\\[[^]]*\\]\\(", name, "\\)"), text), logical(1))),
     "Companion PNGs must be linked by relative name.")
   for (name in c("rmse_weightings.png", "session_rmse_by_model.png", "choice_comparison_cohort.png",
-                 "paired_mouse_differences.png", "engagement_cohort_overview.png", "engagement_mouse_differences.png",
+                 "paired_mouse_differences.png", "engagement_mouse_differences.png",
                  "engagement_session_latency_cloud.png", "engagement_session_latency_cloud_after_omission.png",
                  "engagement_session_latency_cloud_after_reward.png", "effect_estimates.png", "behavioral_curves.png")) {
     source_path <- list.files(fixture$data_root, name, recursive = TRUE, full.names = TRUE)[1L]
@@ -268,6 +279,22 @@ test_context_switch_report_render <- function() {
     "Latency contrasts must be converted from saved seconds to milliseconds in the report.")
   saved_latency <- utils::read.csv(fixture$latency_inference, check.names = FALSE)
   report_expect(saved_latency$mean_difference_s[1L] == .05, "The synthetic saved latency values must remain in seconds.")
+  latency_source <- dirname(fixture$latency_inference)
+  overview <- "engagement_cohort_overview.png"
+  report_expect(tools::md5sum(file.path(latency_source, overview)) != tools::md5sum(file.path(report_dir, overview)),
+    "Figure 6A must render from the paired values and inference rows, not copy the old descriptive PNG.")
+  manifest <- utils::read.csv(file.path(report_dir, "sources.csv"))
+  six_inputs <- manifest$input_path[startsWith(manifest$panel_id, "6A")]
+  report_expect(all(file.path(latency_source, c("mouse_differences.csv", "inference.csv", "support.csv")) %in% six_inputs),
+    "The report must identify the source tables used to draw Figure 6A.")
+  six <- report_section_text(text, "## Figure 6A-C", "## Supporting Figure S1")
+  report_expect(grepl("six secondary", six, ignore.case = TRUE) && grepl("single primary", six, ignore.case = TRUE),
+    "The report must identify the single primary endpoint and six secondary endpoints.")
+  sensitivity <- report_section_text(six, "Sensitivity check", "###")
+  for (expected in c("0.5000", "0.0300", "0.0140", "0.0420", "0.0210")) {
+    report_expect(grepl(expected, sensitivity, fixed = TRUE),
+      paste("Expected a seven-endpoint Holm value computed from the fixture raw p-values:", expected))
+  }
   rows_s2b <- report_md_table_rows(text, "S2B", "Sources")
   row_s2b <- rows_s2b[grepl("CT001", rows_s2b, fixed = TRUE)]
   report_expect(length(row_s2b) >= 2L && any(grepl("101", row_s2b, fixed = TRUE) & grepl("202", row_s2b, fixed = TRUE)) &&
