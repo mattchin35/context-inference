@@ -87,7 +87,8 @@ plan_engagement_request <- function(cohort_dir, classification_run, output_root,
   cohort_dir <- absolute_tts_cv_path(cohort_dir, must_exist = TRUE)
   frozen_paths <- c("blocks.csv", "audit.csv", "session_paths.csv")
   frozen_sha256 <- tts_cv_sha256(cohort_dir, frozen_paths)
-  if (basename(cohort_dir) == "sac_tts_2026-11-08_195003_cohort") {
+  historical <- basename(cohort_dir) == "sac_tts_2026-11-08_195003_cohort"
+  if (historical) {
     verify_tts_cv_historical_pins(frozen_sha256)
   }
   cohort <- read_tts_cv_cohort(cohort_dir)
@@ -103,6 +104,7 @@ plan_engagement_request <- function(cohort_dir, classification_run, output_root,
   if (is.na(available) || .Platform$OS.type == "windows") available <- 1L
   plan$workers <- min(available, plan$workers)
   plan$cohort_dir <- cohort_dir
+  plan$historical <- historical
   plan$audit <- cohort$audit[cohort$audit$session %in% plan$roster$session, ]
   plan$blocks <- cohort$blocks[cohort$blocks$session %in% plan$roster$session, ]
 
@@ -110,9 +112,8 @@ plan_engagement_request <- function(cohort_dir, classification_run, output_root,
   if (anyNA(roster$input_csv) || any(!startsWith(roster$input_csv, "/"))) {
     stop("The frozen roster must provide an absolute input path per session.", call. = FALSE)
   }
-  stem <- file.path(dirname(roster$input_csv), roster$session)
-  raw <- paste0(stem, "_trials.csv")
-  detail <- paste0(stem, "_post_first_correct_accuracy_trials.csv")
+  raw <- choice_session_paths(roster, "trial_csv", "_trials.csv")
+  detail <- choice_session_paths(roster, "accuracy_detail", "_post_first_correct_accuracy_trials.csv")
   digests <- read_engagement_digests(c(raw, detail))
   label <- plan$labels$label[match(roster$session, plan$labels$session)]
   plan$manifest <- data.frame(roster[c("mouse", "session")], label = label,
@@ -131,7 +132,8 @@ plan_engagement_request <- function(cohort_dir, classification_run, output_root,
   # Only trial-reading code and session calculations belong in the session key.
   plan$session_identity <- list(version = "engagement_session_v1", r_version = R.version.string,
     calculation_sha256 = source_sha256[[file.path("src", "Rcode", "context_switch_engagement.R")]],
-    alignment = lapply(list(read_engagement_trials, read_engagement_csv, engagement_id, read_engagement_manual_flag),
+    alignment = lapply(list(read_engagement_trials, read_engagement_csv, engagement_id, read_engagement_manual_flag,
+                            choice_session_paths),
                        function(reader) deparse(body(reader), width.cutoff = 500L)))
   plan
 }
@@ -152,10 +154,14 @@ collect_engagement_session <- function(plan, index, rerun) {
   audit <- plan$audit[plan$audit$session == entry$session, , drop = FALSE]
   blocks <- plan$blocks[plan$blocks$session == entry$session, , drop = FALSE]
   key <- c(plan$session_identity, list(mouse = entry$mouse, session = entry$session,
-    raw_sha256 = entry$raw_sha256, mapping_sha256 = entry$mapping_sha256, audit_ids = sort(audit$block_ix),
+    raw_path = entry$raw_path, raw_sha256 = entry$raw_sha256,
+    mapping_path = entry$mapping_path, mapping_sha256 = entry$mapping_sha256,
+    historical = plan$historical, audit_ids = sort(audit$block_ix),
     block_sides = stats::setNames(as.character(blocks$side), blocks$block_ix)[order(blocks$block_ix)]))
-  directory <- file.path(dirname(entry$raw_path), "context_switch_engagement")
-  if (!dir.exists(directory)) dir.create(directory, showWarnings = FALSE)
+  processed <- dirname(owner$input_csv)
+  directory <- if (dir.exists(processed)) file.path(processed, "context_switch_engagement") else
+    file.path(plan$output_root, "engagement_session_cache", owner$session)
+  if (!dir.exists(directory)) dir.create(directory, recursive = TRUE, showWarnings = FALSE)
   fingerprint <- tempfile(".engagement_key_", tmpdir = directory)
   on.exit(unlink(fingerprint))
   saveRDS(key, fingerprint)
@@ -169,7 +175,9 @@ collect_engagement_session <- function(plan, index, rerun) {
   if (!reused) {
     events <- character()
     tables <- withCallingHandlers({
-      summarize_engagement_session(read_engagement_trials(owner, audit, blocks))
+      owner$trial_csv <- entry$raw_path
+      owner$accuracy_detail <- entry$mapping_path
+      summarize_engagement_session(read_engagement_trials(owner, audit, blocks, allow_historical_terminal = plan$historical))
     }, message = function(event) {
       events <<- c(events, trimws(conditionMessage(event)))
       invokeRestart("muffleMessage")
@@ -353,18 +361,21 @@ print_engagement_request <- function(result) {
 # Args: owner, one roster row with character mouse/session/input_csv; audit,
 # all of that owner's original block_ix values; blocks, eligible block_ix/side
 # rows for the same owner. Block and trial identifiers are unitless integers.
+# Resolved owners can supply trial_csv and accuracy_detail. The runner sets
+# allow_historical_terminal only after verifying the historical snapshot;
+# direct calls using legacy paths retain their former default.
 # Returns: one data.frame of in-scope attempts in raw CSV order, with owner
 # keys, cur_trial, frozen block_ix, verified correct_side, raw action/state,
 # numeric correct/reward/manual flags and epoch seconds for both timestamps.
 # Modern inputs also retain trial_outcome. The owner attribute supplies the
 # session keys for an empty attempt table. Reports an error on ambiguous joins.
-read_engagement_trials <- function(owner, audit, blocks) {
+read_engagement_trials <- function(owner, audit, blocks, allow_historical_terminal =
+                                     !any(c("trial_csv", "accuracy_detail") %in% names(owner))) {
   session <- owner$session[[1L]]
-  stem <- file.path(dirname(owner$input_csv[[1L]]), session)
-  raw <- read_engagement_csv(paste0(stem, "_trials.csv"),
+  raw <- read_engagement_csv(choice_session_paths(owner, "trial_csv", "_trials.csv"),
                              c("session_ID", "cur_trial", "cur_block", "state", "action",
                                "correct", "reward", "start_time", "choice_time"))
-  detail <- read_engagement_csv(paste0(stem, "_post_first_correct_accuracy_trials.csv"),
+  detail <- read_engagement_csv(choice_session_paths(owner, "accuracy_detail", "_post_first_correct_accuracy_trials.csv"),
                                 c("cur_trial", "trial_cur_block", "block_ix", "correct_side"))
   wrong_session <- which(!raw$session_ID %in% session)
   if (length(wrong_session)) {
@@ -405,7 +416,7 @@ read_engagement_trials <- function(owner, audit, blocks) {
     terminals <- c("CT016_2026-05-10_170741" = 79L, "CT024_2026-05-25_173624" = 64L,
                    "CT024_2026-06-03_143126" = 54L)
     terminal <- tail(rle(mapped_block)$values, 1L)
-    if (length(extra) != 1L || !session %in% names(terminals) || extra != terminals[[session]] ||
+    if (!allow_historical_terminal || length(extra) != 1L || !session %in% names(terminals) || extra != terminals[[session]] ||
         extra != terminal || !length(audit$block_ix) || any(extra <= audit$block_ix) ||
         sum(rle(mapped_block)$values == extra) != 1L) {
       stop(session, ": unexpected extra terminal block ", extra[1L], call. = FALSE)

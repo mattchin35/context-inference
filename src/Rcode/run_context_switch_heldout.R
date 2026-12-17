@@ -100,7 +100,14 @@ plan_heldout_request <- function(cohort_dir, choice_run, output_root, session_id
   detail <- source$manifest[source$manifest$session %in% roster$session, c("mouse", "session", "outcome", "detail_path")]
   detail <- detail[order(match(detail$session, roster$session), detail$outcome, method = "radix"), ]
   rownames(detail) <- NULL
-  detail$detail_sha256 <- unname(heldout_path_hashes(detail$detail_path))
+  allow_missing <- !historical && all(c("persistence_detail", "accuracy_detail") %in% names(roster))
+  detail$detail_sha256 <- if (allow_missing) choice_file_digests(detail$detail_path) else
+    unname(heldout_path_hashes(detail$detail_path))
+  needs_mapping <- setdiff(detail$session[detail$outcome == "post_first_correct_accuracy" & is.na(detail$detail_sha256)],
+                          detail$session[detail$outcome == "switch_persistence" & is.na(detail$detail_sha256)])
+  independent <- as.character(roster$trial_csv[roster$session %in% needs_mapping])
+  independent <- independent[!is.na(independent) & file.exists(independent)]
+  independent_sha256 <- heldout_path_hashes(independent)
 
   fit_sources <- unique(file.path("src/Rcode", c("run_context_switch_heldout.R", "context_switch_heldout_io.R",
     "context_switch_heldout_blocks.R", "context_switch_heldout_fits.R", "tts_criterion.R",
@@ -117,6 +124,7 @@ plan_heldout_request <- function(cohort_dir, choice_run, output_root, session_id
   review_key <- list(fit = fit_key, scope = scope, seeds = roster[c("mouse", "session", "seed")],
                      cohort_dir = cohort_dir, choice_run = choice_run, input_sha256 = source$sha256,
                      detail_manifest = detail, source_sha256 = source_sha256)
+  if (length(independent_sha256)) review_key$independent_sha256 <- independent_sha256
 
   references <- summarize_heldout_reference(source, roster, rule, verify_whole = is.null(session_id))
   jobs <- lapply(seq_len(nrow(roster)), function(index) {
@@ -128,11 +136,14 @@ plan_heldout_request <- function(cohort_dir, choice_run, output_root, session_id
     rownames(blocks) <- NULL
     trace <- detail[detail$session == id, ]
     prepare_heldout_session(session, audit, blocks, trace, references$counts[references$counts$session == id, ],
-                            fit_key, historical)
+                            fit_key, historical, allow_missing = allow_missing)
   })
   support <- bind_heldout_results(jobs, "support")
-  input_paths <- c(file.path(cohort_dir, frozen_names), names(source$sha256), detail$detail_path)
-  input_sha256 <- stats::setNames(c(unname(frozen_sha256), unname(source$sha256), detail$detail_sha256), input_paths)
+  present <- !is.na(detail$detail_sha256)
+  input_paths <- c(file.path(cohort_dir, frozen_names), names(source$sha256),
+                   detail$detail_path[present], names(independent_sha256))
+  input_sha256 <- stats::setNames(c(unname(frozen_sha256), unname(source$sha256),
+                                   detail$detail_sha256[present], unname(independent_sha256)), input_paths)
   plan <- list(scope = scope, roster = roster, cohort_dir = cohort_dir, choice_run = choice_run,
                output_root = output_root, workers = heldout_worker_count(nrow(roster), workers),
                fit_settings = fit_settings, reference = references, rule = rule, jobs = jobs,
@@ -151,17 +162,26 @@ heldout_fit_settings <- function() {
 
 # Inputs: one scoped roster row, audit and frozen TTS block data.frames, two
 # trial manifest rows, that session's verified whole-session counts, common
-# fit key and a historical flag. Returns the complete validated H1 session,
+# fit key, historical flag, and opt-in for independently missing outcome
+# files. Returns the validated H1 session,
 # split support and fit identity. No model fit or file write is performed.
-prepare_heldout_session <- function(session, audit, blocks, detail, reference_counts, fit_key, historical) {
+prepare_heldout_session <- function(session, audit, blocks, detail, reference_counts, fit_key, historical,
+                                    allow_missing = FALSE) {
   key <- session[c("mouse", "session")]
   paths <- stats::setNames(detail$detail_path, detail$outcome)
-  p <- read_heldout_trials(paths[["switch_persistence"]], key)
-  a <- read_heldout_trials(paths[["post_first_correct_accuracy"]], key)
+  digests <- stats::setNames(detail$detail_sha256, detail$outcome)
+  p <- if (!allow_missing || !is.na(digests[["switch_persistence"]])) {
+    read_heldout_trials(paths[["switch_persistence"]], key)
+  }
+  a <- if (!allow_missing || !is.na(digests[["post_first_correct_accuracy"]])) {
+    read_heldout_trials(paths[["post_first_correct_accuracy"]], key)
+  }
+  mapping <- if (allow_missing && is.null(a) && !is.null(p)) read_heldout_original_mapping(session, audit)
   terminals <- c("CT016_2026-05-10_170741" = 79L, "CT024_2026-05-25_173624" = 64L,
                  "CT024_2026-06-03_143126" = 54L)
   allowed <- historical && session$session %in% names(terminals)
-  prepared <- prepare_block_choices(audit, blocks, p, a, allow_extra_terminal = allowed)
+  prepared <- prepare_block_choices(audit, blocks, p, a, allow_extra_terminal = allowed,
+                                     block_mapping = mapping, allow_missing = allow_missing)
   extra <- prepared$block_evidence$block_ix[!prepared$block_evidence$in_frozen_audit]
   if (length(extra) && (!allowed || extra != terminals[[session$session]])) {
     stop("Unexpected extra terminal block for ", session$session, call. = FALSE)
@@ -175,8 +195,7 @@ prepare_heldout_session <- function(session, audit, blocks, detail, reference_co
     cbind(key, split, seed = session$seed, heldout_split_support(assignments[rows, ]))
   })
   list(key = key, path = file.path(dirname(session$input_csv), "context_switch_heldout"),
-       cache_key = c(fit_key, as.list(key), list(seed = session$seed,
-         detail_sha256 = stats::setNames(detail$detail_sha256, detail$outcome))),
+       cache_key = c(fit_key, as.list(key), list(seed = session$seed, detail_sha256 = digests)),
        blocks = blocks, block_evidence = prepared$block_evidence, assignments = assignments,
        choice_counts = counts, support = do.call(rbind, support))
 }

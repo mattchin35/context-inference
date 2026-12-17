@@ -11,7 +11,8 @@ for (.choice_frame in rev(sys.frames())) {
 source(file.path(dirname(.choice_counts_file), "run_tts_cv.R"), local = TRUE)
 rm(.choice_frame, .choice_counts_file)
 
-# Args: roster data.frame(n,3+) with character mouse, session, input_csv paths;
+# Args: roster data.frame(n,3+) with character mouse, session, input_csv paths
+# and optional resolved persistence_summary/detail and accuracy_summary/detail;
 # cached optional previous result from this function; roster_sha256 optional
 # pinned roster digest; workers positive integer. Returns keyed counts (27 rows
 # per session), a per-file manifest (2 rows per session), and a collector
@@ -27,9 +28,8 @@ collect_choice_counts <- function(roster, cached = NULL, roster_sha256 = NULL, w
   manifest <- roster[rep(seq_len(nrow(roster)), each = 2L), c("mouse", "session", "input_csv")]
   rownames(manifest) <- NULL
   manifest$outcome <- rep(outcomes, times = nrow(roster))
-  stem <- file.path(dirname(manifest$input_csv), paste(manifest$session, manifest$outcome, sep = "_"))
-  manifest$summary_path <- paste0(stem, "_summary.csv")
-  manifest$detail_path <- paste0(stem, "_trials.csv")
+  manifest$summary_path <- choice_outcome_paths(manifest, roster, "summary")
+  manifest$detail_path <- choice_outcome_paths(manifest, roster, "detail")
   manifest$summary_sha256 <- choice_file_digests(manifest$summary_path)
   manifest$detail_checked <- FALSE
   manifest$detail_sha256 <- NA_character_
@@ -84,6 +84,31 @@ collect_choice_counts <- function(roster, cached = NULL, roster_sha256 = NULL, w
     stop("A choice source changed during collection. Retry with stable files.", call. = FALSE)
   }
   list(counts = counts, manifest = manifest, identity = identity)
+}
+
+# Inputs: one path row per session, its optional resolved column name and a
+# conventional filename suffix. Returns one absolute path per row (or NA for
+# a missing resolved source). The legacy suffix is used only without a column.
+choice_session_paths <- function(roster, column, suffix) {
+  if (!column %in% names(roster)) return(file.path(dirname(roster$input_csv), paste0(roster$session, suffix)))
+  paths <- as.character(roster[[column]])
+  paths[!nzchar(paths)] <- NA_character_
+  if (any(!startsWith(paths[!is.na(paths)], "/"))) {
+    stop("Resolved source paths must be absolute: ", column, call. = FALSE)
+  }
+  paths
+}
+
+# Inputs: an outcome manifest with mouse/session/outcome, its owning session
+# roster and either "summary" or "detail". Returns paths in manifest order.
+choice_outcome_paths <- function(manifest, roster, kind) {
+  owner <- c("mouse", "session")
+  index <- match(do.call(paste, c(manifest[owner], sep = "\r")),
+                 do.call(paste, c(roster[owner], sep = "\r")))
+  suffix <- if (kind == "summary") "_summary.csv" else "_trials.csv"
+  persistence <- choice_session_paths(roster, paste0("persistence_", kind), paste0("_switch_persistence", suffix))
+  accuracy <- choice_session_paths(roster, paste0("accuracy_", kind), paste0("_post_first_correct_accuracy", suffix))
+  ifelse(manifest$outcome == "switch_persistence", persistence[index], accuracy[index])
 }
 
 # Args: absolute character file paths. Returns SHA-256 values aligned to input,

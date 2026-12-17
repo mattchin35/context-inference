@@ -9,6 +9,7 @@ heldout_path_hashes <- function(paths) {
 # Inputs: completed whole-session comparison directory, full frozen roster,
 # frozen roster SHA-256 and versioned primary rule. Returns the verified
 # full-roster source counts, labels, manifest, mouse estimates and input hashes.
+# Optional resolved detail path columns in the roster override legacy filenames.
 read_heldout_reference <- function(choice_run, roster, roster_sha256, rule) {
   files <- c("metadata.rds", "choice_counts.rds", "mouse_estimates.rds")
   choice <- read_heldout_reference_marker(choice_run, files, "Whole-session choice reference")
@@ -50,7 +51,7 @@ read_heldout_reference <- function(choice_run, roster, roster_sha256, rule) {
     stop("Whole-session choice manifest must cover both outcomes for the full roster.", call. = FALSE)
   }
   expected <- expected[match(manifest_keys, expected_keys), ]
-  expected_details <- file.path(dirname(expected$input_csv), paste0(expected$session, "_", expected$outcome, "_trials.csv"))
+  expected_details <- choice_outcome_paths(expected, roster, "detail")
   if (!identical(manifest$input_csv, expected$input_csv) || !identical(manifest$detail_path, expected_details)) {
     stop("Whole-session trial paths disagree with the frozen session owners and processed paths.", call. = FALSE)
   }
@@ -142,10 +143,35 @@ read_heldout_trials <- function(path, owner) {
   trials
 }
 
+# Inputs: one resolved owner and its frozen audit. Returns one owned ID/side
+# row per original block when raw trial block IDs directly match the audit.
+# The raw trial file confirms side transitions independently of either
+# outcome. Differing ID systems require a separate verified crosswalk.
+read_heldout_original_mapping <- function(owner, audit) {
+  if (!"trial_csv" %in% names(owner) || !file.exists(owner$trial_csv)) return(NULL)
+  raw <- utils::read.csv(owner$trial_csv, check.names = FALSE, stringsAsFactors = FALSE,
+                         colClasses = "character", na.strings = c("", "NA", "None"))
+  fields <- c("session_ID", "cur_block", "state")
+  if (anyDuplicated(names(raw)) || !all(fields %in% names(raw)) ||
+      !all(raw$session_ID %in% owner$session)) return(NULL)
+  block <- suppressWarnings(as.numeric(raw$cur_block))
+  if (!all(is.finite(block)) || !identical(as.numeric(rle(block)$values), sort(as.numeric(audit$block_ix)))) {
+    return(NULL)
+  }
+  state <- tolower(trimws(raw$state))
+  state[state %in% c("0", "0.0")] <- "right"
+  state[state %in% c("1", "1.0")] <- "left"
+  if (!all(state %in% c("left", "right", "left_patch", "right_patch"))) return(NULL)
+  unique(data.frame(mouse = owner$mouse, session = owner$session, block_ix = block,
+                    trial_cur_block = block, correct_side = as.character(derive_block_side(state))))
+}
+
 # Input: validated plan with named consumed input hashes. Returns invisible
 # NULL or rejects a changed frozen input, reference artifact or trial detail.
 verify_heldout_inputs <- function(plan) {
-  if (!identical(heldout_path_hashes(names(plan$input_sha256)), plan$input_sha256)) {
+  detail <- plan$detail_manifest
+  if (!identical(heldout_path_hashes(names(plan$input_sha256)), plan$input_sha256) ||
+      (!is.null(detail) && !identical(choice_file_digests(detail$detail_path), detail$detail_sha256))) {
     stop("Held-out inputs changed during review. Retry with stable files.", call. = FALSE)
   }
   invisible(NULL)

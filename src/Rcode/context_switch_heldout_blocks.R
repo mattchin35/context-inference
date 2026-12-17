@@ -54,13 +54,18 @@ assign_heldout_blocks <- function(audit) {
 # Inputs: one session's original audit and its frozen eligible TTS data.frame
 # (tts in choices, nrew in previous rewarded trials, side right/left). The two
 # detail data.frames contain the producer's trial columns plus mouse/session.
+# With allow_missing, NULL denotes missing detail. Optional block_mapping is a
+# verified data.frame with mouse, session, block_ix, trial_cur_block and
+# correct_side, one row per original block (IDs unitless).
 # allow_extra_terminal permits one documented extra terminal block with no
 # included choices. It is recorded as evidence without assigning it to a split.
 # Returns: list(choices, block_evidence). choices has one row per included
 # block/outcome/position in the requested windows, directional stratum and
 # logical success. block_evidence preserves original keys, exclusions, context
 # and both outcomes' coverage for each original block and any verified extra.
-prepare_block_choices <- function(audit, blocks, persistence, accuracy, allow_extra_terminal = FALSE) {
+# Partial runs also return named unavailable reasons, empty for verified outcomes.
+prepare_block_choices <- function(audit, blocks, persistence, accuracy, allow_extra_terminal = FALSE,
+                                  block_mapping = NULL, allow_missing = FALSE) {
   audit <- ordered_heldout_audit(audit)
   if (!is.logical(allow_extra_terminal) || length(allow_extra_terminal) != 1L ||
       is.na(allow_extra_terminal)) stop("allow_extra_terminal must be one logical value.", call. = FALSE)
@@ -73,39 +78,66 @@ prepare_block_choices <- function(audit, blocks, persistence, accuracy, allow_ex
     stop("Frozen TTS blocks do not match the eligible audit keys.", call. = FALSE)
   }
 
-  accuracy <- validate_heldout_detail(accuracy, "post_first_correct_accuracy", owner)
-  persistence <- validate_heldout_detail(persistence, "switch_persistence", owner)
-  detail_ix <- sort(accuracy$blocks$block_ix)
+  reasons <- c(switch_persistence = "", post_first_correct_accuracy = "")
+  if (is.null(accuracy) && allow_missing) {
+    reasons["post_first_correct_accuracy"] <- "Missing accuracy trial detail."
+  } else {
+    accuracy <- validate_heldout_detail(accuracy, "post_first_correct_accuracy", owner)
+  }
+  persistence_input <- persistence
+  if (is.null(persistence) && allow_missing) {
+    reasons["switch_persistence"] <- "Missing persistence trial detail."
+  } else {
+    persistence <- validate_heldout_detail(persistence, "switch_persistence", owner)
+  }
+
+  mapping <- if (is.null(accuracy) && !is.null(persistence)) {
+    verified_heldout_mapping(block_mapping, audit, blocks, owner)
+  }
+  detail_ix <- if (is.null(accuracy)) audit$block_ix else sort(accuracy$blocks$block_ix)
   extra <- setdiff(detail_ix, audit$block_ix)
   if (!all(audit$block_ix %in% detail_ix) ||
       (length(extra) && !(allow_extra_terminal && length(extra) == 1L && extra > max(audit$block_ix)))) {
     stop("Accuracy detail block coverage differs from the frozen audit.", call. = FALSE)
   }
-  choice_rows <- rbind(persistence$choices, accuracy$choices)
-  if (any(choice_rows$block_ix %in% extra)) {
-    stop("The extra terminal block contributes choices.", call. = FALSE)
-  }
-
-  accuracy_meta <- accuracy$blocks[match(detail_ix, accuracy$blocks$block_ix), ]
-  sides <- as.character(accuracy_meta$correct_side)
+  empty_meta <- data.frame(included = NA, exclusion_reason = NA_character_, n_trials = NA_integer_,
+                           n_choices = NA_integer_, last_position = NA_integer_)[rep(1L, length(detail_ix)), ]
+  accuracy_meta <- if (is.null(accuracy)) empty_meta else accuracy$blocks[match(detail_ix, accuracy$blocks$block_ix), ]
+  sides <- if (!is.null(accuracy)) as.character(accuracy_meta$correct_side) else
+    if (!is.null(mapping)) mapping$correct_side else rep(NA_character_, length(detail_ix))
   previous_sides <- c(NA_character_, head(sides, -1L))
-  changes <- !is.na(previous_sides) & sides != previous_sides
+  changes <- c(FALSE, tail(sides, -1L) != head(sides, -1L))
   direction <- rep(NA_character_, length(detail_ix))
-  direction[changes] <- ifelse(sides[changes] == "right", "L_to_R", "R_to_L")
-  if (!setequal(persistence$blocks$block_ix, detail_ix[changes])) {
-    stop("Persistence detail must cover exactly the original context changes.", call. = FALSE)
+  changed_rows <- which(changes)
+  direction[changed_rows] <- ifelse(sides[changed_rows] == "right", "L_to_R", "R_to_L")
+  persistence_meta <- empty_meta
+  if (!is.null(persistence)) {
+    covered <- setequal(persistence$blocks$block_ix, detail_ix[changed_rows])
+    candidate <- persistence$blocks[match(detail_ix, persistence$blocks$block_ix), ]
+    aligned <- covered && all(candidate$previous_context_side[changed_rows] == previous_sides[changed_rows] &
+      candidate$current_context_side[changed_rows] == sides[changed_rows] &
+      candidate$switch_direction[changed_rows] == direction[changed_rows])
+    if (!is.null(accuracy)) {
+      if (!covered) stop("Persistence detail must cover exactly the original context changes.", call. = FALSE)
+      if (!aligned) stop("Persistence context sides or directions disagree with accuracy detail.", call. = FALSE)
+    } else if (is.null(mapping) || !aligned || !heldout_detail_matches_mapping(persistence_input, mapping)) {
+      persistence <- NULL
+      reasons["switch_persistence"] <- "Missing accuracy detail and no verified independent block mapping for persistence."
+    }
+    if (!is.null(persistence)) {
+      persistence_meta <- candidate
+      persistence_meta$n_trials[!changes] <- 0L
+      persistence_meta$n_choices[!changes] <- 0L
+    }
   }
-  p_index <- match(detail_ix, persistence$blocks$block_ix)
-  persistence_meta <- persistence$blocks[p_index, ]
-  if (any(persistence_meta$previous_context_side[changes] != previous_sides[changes] |
-          persistence_meta$current_context_side[changes] != sides[changes] |
-          persistence_meta$switch_direction[changes] != direction[changes])) {
-    stop("Persistence context sides or directions disagree with accuracy detail.", call. = FALSE)
-  }
-  if (any(as.character(blocks$side) != sides[match(blocks$block_ix, detail_ix)])) {
+  if (!is.null(accuracy) && any(as.character(blocks$side) != sides[match(blocks$block_ix, detail_ix)])) {
     stop("Frozen TTS sides disagree with accuracy detail.", call. = FALSE)
   }
 
+  empty_choices <- data.frame(block_ix = integer(), outcome = character(), stratum = character(),
+                              position = integer(), success = logical())
+  choice_rows <- rbind(empty_choices, persistence$choices, accuracy$choices)
+  if (any(choice_rows$block_ix %in% extra)) stop("The extra terminal block contributes choices.", call. = FALSE)
   evidence <- audit[match(detail_ix, audit$block_ix), ]
   evidence$mouse <- owner$mouse
   evidence$session <- owner$session
@@ -123,24 +155,50 @@ prepare_block_choices <- function(audit, blocks, persistence, accuracy, allow_ex
     evidence[[paste0("accuracy_", field)]] <- accuracy_meta[[field]]
     evidence[[paste0("persistence_", field)]] <- persistence_meta[[field]]
   }
-  evidence$persistence_n_trials[!changes] <- 0L
-  evidence$persistence_n_choices[!changes] <- 0L
-
   choices <- choice_rows[choice_rows$position <= 4L, ]
   choices <- choices[order(choices$block_ix, choices$outcome, choices$position), ]
   choices$row_id <- audit$row_id[match(choices$block_ix, audit$block_ix)]
   choices$mouse <- rep(owner$mouse, nrow(choices))
   choices$session <- rep(owner$session, nrow(choices))
   rownames(evidence) <- rownames(choices) <- NULL
-  list(choices = choices[c("mouse", "session", "block_ix", "row_id", "outcome", "stratum",
-                           "position", "success")], block_evidence = evidence)
+  result <- list(choices = choices[c("mouse", "session", "block_ix", "row_id", "outcome", "stratum",
+                                     "position", "success")], block_evidence = evidence)
+  if (allow_missing) result$unavailable_reasons <- reasons
+  result
+}
+
+# Inputs: independent block crosswalk, frozen audit and eligible TTS rows,
+# and one session owner. Returns the verified crosswalk in audit order, or
+# NULL if owner, original/raw IDs or correct sides cannot be established.
+verified_heldout_mapping <- function(mapping, audit, blocks, owner) {
+  fields <- c("mouse", "session", "block_ix", "trial_cur_block", "correct_side")
+  if (!is.data.frame(mapping) || !all(fields %in% names(mapping)) ||
+      !all(mapping$mouse %in% owner$mouse & mapping$session %in% owner$session) ||
+      anyDuplicated(mapping$block_ix) || !setequal(mapping$block_ix, audit$block_ix) ||
+      !is.numeric(mapping$trial_cur_block) || anyDuplicated(mapping$trial_cur_block) ||
+      !all(is.finite(mapping$trial_cur_block) & mapping$trial_cur_block >= 0 &
+           mapping$trial_cur_block == floor(mapping$trial_cur_block)) ||
+      !all(mapping$correct_side %in% c("left", "right"))) return(NULL)
+  mapping <- mapping[match(audit$block_ix, mapping$block_ix), ]
+  expected <- mapping$correct_side[match(blocks$block_ix, mapping$block_ix)]
+  if (any(diff(mapping$trial_cur_block) <= 0) || any(as.character(blocks$side) != expected)) return(NULL)
+  mapping
+}
+
+# Inputs: producer persistence rows and a verified independent crosswalk.
+# Returns whether every trial row has the independently verified raw block ID.
+heldout_detail_matches_mapping <- function(detail, mapping) {
+  raw <- suppressWarnings(as.numeric(as.character(detail$trial_cur_block)))
+  expected <- mapping$trial_cur_block[match(detail$block_ix, mapping$block_ix)]
+  length(raw) == nrow(detail) && !anyNA(raw) && !anyNA(expected) && all(raw == expected)
 }
 
 # Inputs: assignments from assign_heldout_blocks(), prepared from
-# prepare_block_choices(), and one verified 27-row whole-session count table.
+# prepare_block_choices(), and one 27-row whole-session count table.
 # Returns: 27 integer-valued cells per split portion with mouse, session,
 # design, fold, portion, outcome, stratum, position, successes and blocks.
-# All positions and counts are unitless. Missing reference cells are errors.
+# All positions and counts are unitless. In partial runs, unavailable outcomes
+# have NA counts and a reason. Missing reference keys are errors.
 count_split_choices <- function(assignments, prepared, reference_counts) {
   evidence <- prepared$block_evidence
   audit <- evidence[evidence$in_frozen_audit, ]
@@ -165,6 +223,9 @@ count_split_choices <- function(assignments, prepared, reference_counts) {
     stop("Whole-session reference must cover the 27 cells for this session.", call. = FALSE)
   }
   reference <- reference_counts[match(cell_keys, reference_keys), ]
+  reasons <- prepared$unavailable_reasons
+  cell_reasons <- if (is.null(reasons)) rep("", nrow(grid)) else unname(reasons[grid$outcome])
+  verified <- cell_reasons == ""
 
   choices <- prepared$choices
   validate_tts_cv_columns(choices, c(names(owner), "row_id", "block_ix", cells, "success"), "prepared choices")
@@ -189,8 +250,8 @@ count_split_choices <- function(assignments, prepared, reference_counts) {
   total_successes <- tabulate(cell[successes], n_cells)
   total_blocks <- tabulate(cell, n_cells)
   if (!is.numeric(reference$successes) || !is.numeric(reference$blocks) ||
-      !all(is.finite(reference$successes) & is.finite(reference$blocks)) ||
-      any(total_successes != reference$successes | total_blocks != reference$blocks)) {
+      !all(is.finite(reference$successes[verified]) & is.finite(reference$blocks[verified])) ||
+      any(total_successes[verified] != reference$successes[verified] | total_blocks[verified] != reference$blocks[verified])) {
     stop("Reconstructed whole-session counts disagree with the reference.", call. = FALSE)
   }
 
@@ -208,8 +269,12 @@ count_split_choices <- function(assignments, prepared, reference_counts) {
             n_successes[seq_len(n_cells)] + tail(n_successes, n_cells) != total_successes)) {
       stop("Shared and held-out counts must reconcile to whole-session counts.", call. = FALSE)
     }
-    data.frame(mouse = owner$mouse, session = owner$session, design = design, fold = fold,
-               portion = portions, rbind(grid, grid), successes = n_successes, blocks = blocks)
+    available <- rep(verified, 2L)
+    result <- data.frame(mouse = owner$mouse, session = owner$session, design = design, fold = fold,
+                         portion = portions, rbind(grid, grid), successes = n_successes, blocks = blocks)
+    result$successes[!available] <- result$blocks[!available] <- NA_integer_
+    if (!is.null(reasons)) result$unavailable_reason <- rep(cell_reasons, 2L)
+    result
   })
   do.call(rbind, results)
 }
