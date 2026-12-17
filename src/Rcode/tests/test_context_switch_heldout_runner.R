@@ -416,6 +416,59 @@ test_legacy_heldout_fit_reuse <- function(module, fixture, scratch) {
   invisible(NULL)
 }
 
+# Inputs: held-out runner environment and synthetic fixture with valid detail.
+# Checks a versioned pilot reference and preservation of an auditless owner.
+test_versioned_heldout_pilot <- function(module, fixture, scratch) {
+  id <- fixture$roster$session[2L]
+  cohort <- fixture$cohort_dir
+  classifier <- file.path(scratch, "alternate heldout pilot classifier")
+  dir.create(classifier)
+  metadata <- readRDS(file.path(fixture$classification_run, "metadata.rds"))
+  labels <- subset(fixture$reference_labels, session == id)
+  rules <- module$tts_expanded_session_rules()
+  alternative <- transform(rules[2L, ], rule_version = "2", abs_slope_limit = 100,
+                            location_limit = 100, spread_limit = 100)
+  metadata$rules <- rbind(rules, alternative)
+  metadata$reference_rule <- rules[1L, ]
+  metadata$scope <- list(type = "session", sessions = labels[c("mouse", "session")])
+  labels <- rbind(labels, transform(labels, rule_id = alternative$rule_id, rule_version = "2",
+                                     label = "criterion-met"))
+  saveRDS(labels, file.path(classifier, "labels.rds"))
+  saveRDS(metadata, file.path(classifier, "metadata.rds"))
+  files <- c("labels.rds", "metadata.rds")
+  saveRDS(list(cache_key = metadata$cache_key, output_sha256 = module$tts_cv_sha256(classifier, files)),
+          file.path(classifier, "complete.rds"))
+  choice <- module$run_context_switch_choice_comparison(classifier, file.path(cohort, "session_paths.csv"),
+    file.path(scratch, "alternate heldout pilot choice"), session_id = id, workers = 1L,
+    rule_id = alternative$rule_id, rule_version = "2")
+  output <- file.path(scratch, "alternate heldout pilot runs")
+  completed <- module$run_context_switch_heldout(cohort, choice, output, id,
+    rule_id = alternative$rule_id, rule_version = "2")
+  saved <- readRDS(file.path(completed, "metadata.rds"))
+  tables <- readRDS(file.path(completed, "tables.rds"))
+  cells <- subset(tables$split$session_estimates, design == "chronological" & position == 1L &
+                  outcome == "post_first_correct_accuracy" & stratum == "combined")
+  stopifnot(identical(as.list(saved$rule), as.list(alternative)), saved$scope$type == "session",
+            identical(saved$scope$sessions$session, id), nrow(cells) == 2L,
+            setequal(cells$portion, c("shared", "heldout")),
+            all(cells$label == "criterion-met" & cells$rule_version == "2"))
+
+  auditless <- file.path(scratch, "auditless frozen cohort")
+  dir.create(auditless)
+  stopifnot(file.copy(file.path(cohort, "session_paths.csv"), auditless))
+  for (filename in c("blocks.csv", "audit.csv")) {
+    rows <- utils::read.csv(file.path(cohort, filename))
+    utils::write.csv(rows[rows$session != id, ], file.path(auditless, filename), row.names = FALSE)
+  }
+  completed <- module$run_context_switch_heldout(auditless, choice, output, id,
+    rule_id = alternative$rule_id, rule_version = "2")
+  unavailable <- readRDS(file.path(completed, "tables.rds"))
+  stopifnot(nrow(unavailable$session_index) == 0L, identical(unavailable$reference$labels$session, id),
+            identical(unavailable$session_status$session, id), unavailable$session_status$status == "unavailable",
+            grepl("audit", unavailable$session_status$reason, ignore.case = TRUE),
+            all(unavailable$split$inference$n_paired == 0L))
+}
+
 implementation <- "src/Rcode/run_context_switch_heldout.R"
 if (!file.exists(implementation)) stop("Missing held-out analysis runner implementation.", call. = FALSE)
 rcode <- normalizePath(dirname(implementation), mustWork = TRUE)
@@ -428,6 +481,7 @@ dir.create(scratch)
 scratch <- normalizePath(scratch)
 tryCatch({
   fixture <- make_heldout_runner_fixture(module, scratch)
+  test_versioned_heldout_pilot(module, fixture, scratch)
   test_heldout_runner_dry_plan(module, fixture, scratch)
   test_legacy_heldout_fit_reuse(module, fixture, scratch)
   test_heldout_resolved_details(module, fixture, scratch)

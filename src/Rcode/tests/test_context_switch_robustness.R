@@ -189,7 +189,7 @@ mark_robustness_fixture <- function(module, directory, files, key) {
 # Inputs: sourced module and synthetic writable root. Returns two completed
 # saved input runs, canonical tables and the exact omission IDs. There are no
 # original trials, frozen CSVs or fitted model objects.
-make_robustness_runner_fixture <- function(module, root) {
+make_robustness_runner_fixture <- function(module, root, alternate = FALSE, without_results = integer()) {
   omit <- c("CT016_2026-04-17_142927", "CT016_2026-04-20_144511",
             "CT017_2026-04-16_151502", "CT017_2026-04-17_131606")
   roster <- data.frame(mouse = rep(c("CT016", "CT017"), c(3L, 4L)),
@@ -198,8 +198,16 @@ make_robustness_runner_fixture <- function(module, root) {
   labels <- transform(roster, rule_id = "fitted_primary", rule_version = "1",
                       label = c("criterion-unmet", "criterion-met", rep("criterion-unmet", 3L),
                                 "criterion-met", "criterion-unmet"))
+  rule <- module$tts_expanded_session_rules()[1L, ]
+  if (alternate) {
+    rule <- transform(module$tts_expanded_session_rules()[3L, ], rule_version = "2", spread_limit = 16)
+    labels$rule_id <- rule$rule_id
+    labels$rule_version <- rule$rule_version
+    labels$label[6:7] <- rev(labels$label[6:7])
+  }
   labels$slope_pass <- labels$label == "criterion-met"
   labels$intercept_pass <- labels$iqr_pass <- TRUE
+  if (alternate) labels$location_pass <- labels$spread_pass <- TRUE
   labels$reason <- ""
   fits <- robustness_split_labels(labels)
   counts <- merge(roster, module$heldout_count_grid(), by = NULL)
@@ -210,17 +218,30 @@ make_robustness_runner_fixture <- function(module, root) {
     ifelse(counts$position == 0L, counts$blocks, success[match(counts$session, roster$session)]))
   splits <- merge(merge(counts, unique(fits[c("design", "fold")]), by = NULL),
                   data.frame(portion = c("shared", "heldout")), by = NULL)
-  rule <- list(id = "fitted_primary", version = "1")
-  reference <- module$summarize_heldout_reference(list(counts = counts, labels = labels), roster, rule, FALSE)
-  split <- module$summarize_heldout_choices(splits, fits, roster)
+  owner_status <- transform(roster, status = "produced", reason = "")
+  owner_status$status[without_results] <- "unavailable"
+  owner_status$reason[without_results] <- "no_block_audit"
+  fit_rows <- fits$session %in% roster$session[without_results]
+  split_rows <- splits$session %in% roster$session[without_results]
+  fits$label[fit_rows] <- "unavailable"
+  fits$fit_status[fit_rows] <- "no_block_audit"
+  fits$reason[fit_rows] <- "no_block_audit"
+  splits[split_rows, c("successes", "blocks")] <- NA_integer_
+  if (length(without_results)) splits$unavailable_reason <- ifelse(split_rows, "no_block_audit", "")
+  reference <- module$summarize_heldout_reference(list(counts = counts, labels = labels), roster,
+    list(id = rule$rule_id, version = rule$rule_version), FALSE)
+  split <- if (alternate || length(without_results)) {
+    module$summarize_heldout_choices(splits, fits, roster, rule = rule)
+  } else module$summarize_heldout_choices(splits, fits, roster)
   run_dir <- file.path(root, "saved cohort")
   order_dir <- file.path(root, "saved order report")
   dir.create(run_dir)
   dir.create(order_dir)
-  index <- transform(roster, result_path = file.path(root, paste0(session, " saved result.rds")))
+  index <- roster[owner_status$status == "produced", ]
+  index$result_path <- file.path(root, paste0(index$session, " saved result.rds", recycle0 = TRUE))
   index$result_sha256 <- character(nrow(index))
   for (position in seq_len(nrow(index))) {
-    evidence <- robustness_block_fixture(roster[position, ])
+    evidence <- robustness_block_fixture(index[position, c("mouse", "session")])
     # Only published session evidence and tables are needed by R1.
     saved <- list(block_evidence = evidence, split_labels = fits[fits$session == index$session[position], ],
                   choice_counts = splits[splits$session == index$session[position], ])
@@ -229,12 +250,14 @@ make_robustness_runner_fixture <- function(module, root) {
                                                           basename(index$result_path[position]))[[1L]]
   }
   tables <- list(reference = reference, split = split, split_labels = fits, session_index = index, choice_counts = splits)
+  if (alternate || length(without_results)) tables$session_status <- owner_status
   archived_classifier <- file.path(root, "original classifier deliberately absent")
   source_hash <- paste(rep("a", 64L), collapse = "")
   cache_key <- list(scope = list(type = "cohort", sessions = roster), session_index = index)
-  metadata <- list(scope = cache_key$scope, rule_id = rule$id, rule_version = rule$version, cache_key = cache_key,
+  metadata <- list(scope = cache_key$scope, rule_id = rule$rule_id, rule_version = rule$rule_version, cache_key = cache_key,
                    classification_run = archived_classifier,
                    input_sha256 = stats::setNames(source_hash, file.path(archived_classifier, "complete.rds")))
+  if (alternate || length(without_results)) metadata$rule <- rule
   saveRDS(tables, file.path(run_dir, "tables.rds"))
   saveRDS(metadata, file.path(run_dir, "metadata.rds"))
   mark_robustness_fixture(module, run_dir, c("tables.rds", "metadata.rds"), list(cache_key = cache_key))
@@ -243,8 +266,9 @@ make_robustness_runner_fixture <- function(module, root) {
                             reason = "")
   ordered <- module$summarize_session_order(order_points)
   ordered <- c(ordered, module$compare_session_order(ordered$mouse_groups))
-  order_metadata <- list(scope = metadata$scope, rule_id = rule$id, rule_version = rule$version,
+  order_metadata <- list(scope = metadata$scope, rule_id = rule$rule_id, rule_version = rule$rule_version,
                          source_run = archived_classifier, source_marker_sha256 = source_hash)
+  if (alternate || length(without_results)) order_metadata$rule <- rule
   saveRDS(ordered, file.path(order_dir, "session_order_summary.rds"))
   saveRDS(order_metadata, file.path(order_dir, "metadata.rds"))
   mark_robustness_fixture(module, order_dir, c("session_order_summary.rds", "metadata.rds"), list(metadata = order_metadata))
@@ -328,6 +352,148 @@ test_robustness_runner <- function(module, fixture, script, root) {
                           "membership|label")
 }
 
+# Inputs: robustness module and scratch directory. Verifies the historical
+# omission keeps the alternative labels and checks skipped/promised results.
+test_versioned_robustness <- function(module, scratch) {
+  root <- file.path(scratch, "alternate robustness inputs")
+  dir.create(root)
+  fixture <- make_robustness_runner_fixture(module, root, alternate = TRUE, without_results = 1L)
+  historical <- module$run_context_switch_robustness(fixture$run_dir, fixture$order_dir, historical = TRUE)
+  saved <- readRDS(file.path(historical, "metadata.rds"))
+  tables <- readRDS(file.path(historical, "tables.rds"))
+  omitted <- subset(tables$omissions, outcome == "post_first_correct_accuracy" & contrast == "average")
+  stopifnot(saved$rule_id == "slow_15", saved$rule_version == "2", saved$rule$spread_field == "pct_tts_gt5",
+            setequal(saved$scope$sessions$session, fixture$tables$session_status$session),
+            all(tables$session_status$reason[tables$session_status$status == "unavailable"] == "no_block_audit"),
+            nrow(omitted) == 3L, all(omitted$n_paired_omitted == 1L),
+            all(abs(omitted$omitted_mean_pp + 40) < 1e-12))
+  current <- module$run_context_switch_robustness(fixture$run_dir, fixture$order_dir, historical = FALSE)
+  stopifnot(!nrow(readRDS(file.path(current, "tables.rds"))$omissions))
+  unlink(fixture$tables$session_index$result_path[1L])
+  expect_robustness_error(module$run_context_switch_robustness(fixture$run_dir, fixture$order_dir, historical = FALSE),
+                          "result|integrity|missing")
+
+  empty_root <- file.path(scratch, "empty robustness inputs")
+  dir.create(empty_root)
+  empty <- make_robustness_runner_fixture(module, empty_root, alternate = TRUE, without_results = 1:7)
+  report <- module$run_context_switch_robustness(empty$run_dir, empty$order_dir, historical = FALSE)
+  tables <- readRDS(file.path(report, "tables.rds"))
+  stopifnot(nrow(tables$session_status) == 7L, all(tables$session_status$status == "unavailable"),
+            any(is.finite(tables$influence$summary$full_mean[tables$influence$summary$comparison == "whole_session"])),
+            all(is.na(tables$influence$summary$full_mean[tables$influence$summary$comparison == "five_fold_heldout"])))
+}
+
+# Inputs: rule-comparison module, one rule definition and a membership choice.
+# Returns saved-shaped panels with differences in pp, positions and seconds.
+rule_comparison_fixture <- function(module, rule, alternate_membership = FALSE) {
+  alternative <- rule$rule_version == "2"
+  scale <- if (alternative) -2 else 1
+  all_mice <- c("A", "B", "C", "D")
+  mice <- if (alternate_membership) c("A", "B", "D") else c("A", "B", "C")
+  labels <- data.frame(mouse = rep(all_mice, each = 3L), session = paste0(rep(all_mice, each = 3L), 1:3),
+                       rule_id = rule$rule_id, rule_version = rule$rule_version,
+                       label = rep(c("criterion-met", "criterion-unmet", "criterion-met"), 4L))
+  if (alternative) {
+    labels$label[labels$session %in% c("A1", "A2")] <- c("criterion-unmet", "criterion-met")
+    labels$label[labels$session == "C3"] <- "unavailable"
+  }
+  outcome <- "post_first_correct_accuracy"
+  choice_differences <- data.frame(mouse = mice, outcome = outcome, contrast = "average",
+                                   difference_pp = scale * c(1, 3, 8))
+  choice <- list(mouse_differences = choice_differences,
+                 inference = module$infer_choice_differences(choice_differences, rule$rule_id, rule$rule_version))
+  groups <- rbind(data.frame(mouse = mice, label = "criterion-met", n_sessions = 1L,
+                             median_order = 30 + scale * c(1, 3, 8)),
+                  data.frame(mouse = mice, label = "criterion-unmet", n_sessions = 1L, median_order = 30))
+  order <- module$compare_session_order(groups)
+  engagement_differences <- data.frame(mouse = mice, endpoint = "overall_median",
+                                       difference_s = scale * c(.1, .3, .8))
+  engagement <- list(mouse_differences = engagement_differences,
+                     inference = module$engagement_cohort_inference(engagement_differences, "overall_median"))
+
+  folds <- expand.grid(mouse = mice, fold = 1:10, portion = c("shared", "heldout"),
+                       design = c("five_fold", "ten_fold", "chronological"), stringsAsFactors = FALSE)
+  # Both rules have four five-fold and five ten-fold measurements per mouse.
+  # Their five-fold intersections are different in shared and held-out slices.
+  supported <- with(folds, ifelse(design == "five_fold",
+    ifelse(alternate_membership,
+      ifelse(mouse == "B" & portion == "heldout", fold %in% c(1:3, 5),
+        ifelse((mouse == "B") == (portion == "shared"), fold %in% 2:5, fold %in% 1:4)),
+      ifelse((mouse == "B") == (portion == "shared"), fold %in% 1:4, fold %in% 2:5)),
+    ifelse(design == "ten_fold", if (alternate_membership) fold %in% 2:6 else fold %in% 1:5, fold == 1L)))
+  folds <- folds[supported, ]
+  folds$outcome <- outcome
+  folds$contrast <- "average"
+  folds$stratum <- "combined"
+  folds$measure <- "choice_probability"
+  folds$paired <- TRUE
+  folds$difference_pp <- with(folds, scale * (fold + match(mouse, all_mice) * 4 +
+                                               10 * (portion == "heldout")))
+  keys <- c("design", "portion", "mouse", "outcome", "contrast", "stratum", "measure")
+  mouse_differences <- stats::aggregate(folds["difference_pp"], folds[keys], mean)
+  mouse_differences$paired <- TRUE
+  split_inference <- module$infer_heldout_designs(mouse_differences, unique(folds[c("design", "portion")]),
+                                                list(id = rule$rule_id, version = rule$rule_version))
+  list(rule = rule, labels = labels, choice = choice, order = order, engagement = engagement,
+       heldout = list(split = list(fold_differences = folds, mouse_differences = mouse_differences,
+                                  inference = split_inference)))
+}
+
+# Input: repository R code directory. Checks equal-membership effects and
+# hand-calculated matching within each portion, with 3/5, 5/10 and 1/1 minima.
+test_rule_comparison <- function(rcode) {
+  module <- new.env(parent = globalenv())
+  source(file.path(rcode, "plot_tts_session_order.R"), local = module)
+  source(file.path(rcode, "context_switch_engagement_summaries.R"), local = module)
+  source(file.path(rcode, "context_switch_heldout_summaries.R"), local = module)
+  implementation <- file.path(rcode, "context_switch_rule_comparison.R")
+  if (!file.exists(implementation)) stop("Missing versioned context-switch rule comparison.")
+  source(implementation, local = module)
+  first <- module$tts_expanded_session_rules()[2L, ]
+  second <- transform(first, rule_version = "2", spread_limit = 3.5)
+  reference <- rule_comparison_fixture(module, first)
+  alternative <- rule_comparison_fixture(module, second)
+  unchanged <- module$compare_context_switch_rules(reference, alternative)
+  effects <- unchanged$effect_comparison
+  own <- subset(effects, endpoint == "post_first_correct_accuracy" & contrast == "average" & design == "whole_session")
+  stopifnot(all(effects$support_basis == "own"), nrow(own) == 2L, all(own$n_paired == 3L),
+            isTRUE(all.equal(own$mean_difference[match(c("1", "2"), own$rule_version)], c(4, -8))),
+            any(unchanged$label_changes$alternative_label == "unavailable"),
+            all(c("rule_id", "rule_version", "mouse", "label", "n_sessions") %in% names(unchanged$label_counts)))
+
+  alternative <- rule_comparison_fixture(module, second, alternate_membership = TRUE)
+  changed <- module$compare_context_switch_rules(reference, alternative)
+  effects <- subset(changed$effect_comparison,
+    endpoint == "post_first_correct_accuracy" & contrast == "average")
+  five <- subset(effects, design == "five_fold" & support_basis == "matched")
+  whole <- subset(effects, design == "whole_session" & support_basis == "matched")
+  stopifnot(nrow(whole) == 2L, all(whole$n_paired == 2L),
+            isTRUE(all.equal(whole$mean_difference[match(c("1", "2"), whole$rule_version)], c(2, -4))))
+  for (portion in c("shared", "heldout")) {
+    expected <- if (portion == "shared") c(7, 11) else c(17, 20)
+    for (version in c("1", "2")) {
+      differences <- if (version == "1") expected else -2 * expected
+      observed <- five[five$portion == portion & five$rule_version == version, ]
+      interval <- mean(differences) + c(-1, 1) * stats::qt(.975, 1) * stats::sd(differences) / sqrt(2)
+      stopifnot(nrow(observed) == 1L, observed$n_paired == 2L, observed$mean_difference == mean(differences),
+                isTRUE(all.equal(unname(c(observed$ci_lower, observed$ci_upper)), interval)))
+    }
+  }
+  support <- subset(changed$matched_support, design == "five_fold" & endpoint == "post_first_correct_accuracy" &
+                     contrast == "average")
+  stopifnot(all(subset(support, mouse %in% c("A", "B"))$matched),
+            all(!subset(support, mouse %in% c("C", "D"))$matched),
+            subset(support, mouse == "A" & portion == "shared")$matched_fold_ids == "2;3;4",
+            subset(support, mouse == "A" & portion == "heldout")$matched_fold_ids == "2;3;4",
+            subset(support, mouse == "B" & portion == "heldout")$matched_fold_ids == "1;2;3",
+            subset(support, mouse == "A" & portion == "shared")$reference_lost_fold_ids == "5",
+            subset(support, mouse == "A" & portion == "heldout")$reference_lost_fold_ids == "1")
+  ten <- subset(effects, design == "ten_fold" & support_basis == "matched")
+  chron <- subset(effects, design == "chronological" & support_basis == "matched")
+  stopifnot(nrow(ten) == 4L, all(ten$n_paired == 0L & is.na(ten$mean_difference)),
+            nrow(chron) == 4L, all(chron$n_paired == 2L))
+}
+
 implementation <- "src/Rcode/context_switch_robustness.R"
 if (!file.exists(implementation)) stop("Missing saved context-switch robustness implementation.", call. = FALSE)
 module <- new.env(parent = globalenv())
@@ -339,11 +505,17 @@ test_robustness_membership(module)
 test_robustness_support(module)
 test_robustness_block_audit(module)
 test_robustness_stability(module)
+if (identical(Sys.getenv("RULE_COMPARISON_ONLY"), "true")) {
+  test_rule_comparison("src/Rcode")
+  quit(save = "no")
+}
 scratch <- tempfile("heldout robustness test ", tmpdir = "data")
 dir.create(scratch)
 scratch <- normalizePath(scratch)
 tryCatch({
+  test_versioned_robustness(module, scratch)
   fixture <- make_robustness_runner_fixture(module, scratch)
   test_robustness_runner(module, fixture, normalizePath(implementation), scratch)
+  test_rule_comparison("src/Rcode")
 }, finally = unlink(scratch, recursive = TRUE))
 cat("All saved context-switch robustness tests passed.\n")

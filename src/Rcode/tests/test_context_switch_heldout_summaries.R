@@ -218,6 +218,38 @@ test_heldout_average_coverage <- function(module, fixture) {
             nrow(sparse) == 2L, all(is.na(sparse$difference_pp)), all(sparse$n_paired_folds == 2L))
 }
 
+# Inputs: held-out module and synthetic fixture. Checks alternative labels
+# across both portions and distinguishes unverified counts from a verified zero.
+test_heldout_versioned_partial_summary <- function(module, fixture) {
+  rule <- transform(module$tts_expanded_session_rules()[2L, ], rule_version = "2", spread_limit = 3.5)
+  labels <- transform(fixture$labels, rule_id = rule$rule_id, rule_version = rule$rule_version)
+  labels$label[labels$session == "A1" & labels$design == "chronological"] <- "criterion-unmet"
+  labels$label[labels$session == "B1"] <- "unavailable"
+  counts <- fixture$counts
+  unknown <- counts$session == "A1" & counts$outcome == "switch_persistence"
+  counts[unknown, c("successes", "blocks")] <- NA_integer_
+  counts$unavailable_reason <- ifelse(unknown, "missing_persistence_detail", "")
+  result <- module$summarize_heldout_choices(counts, labels, fixture$roster, rule = rule)
+  session <- subset(result$session_estimates, design == "chronological" & session == "A1" &
+                    position == 1L & measure == "choice_probability")
+  absent <- subset(session, outcome == "switch_persistence" & stratum == "combined")
+  zero <- subset(session, outcome == "post_first_correct_accuracy" & stratum == "left")
+  usable <- subset(session, outcome == "post_first_correct_accuracy" & stratum == "combined")
+  stopifnot(nrow(absent) == 2L, all(absent$label == "criterion-unmet"),
+            all(is.na(absent$blocks) & is.na(absent$successes) & is.na(absent$value)),
+            all(absent$unavailable_reason == "missing_persistence_detail"),
+            nrow(zero) == 2L, all(zero$blocks == 0L & zero$successes == 0L & is.na(zero$value)),
+            all(usable$label == "criterion-unmet"), all(is.finite(usable$value)),
+            setequal(usable$portion, c("shared", "heldout")),
+            nrow(result$inference) == 60L, all(result$inference$rule_version == "2"),
+            all(result$inference$family_size == 5L))
+  groups <- subset(result$mouse_estimates, design == "chronological" & mouse == "B" &
+                   outcome == "post_first_correct_accuracy" & measure == "choice_probability" & position == 1L)
+  stopifnot(nrow(groups) == 4L, all(!groups$paired),
+            all(is.finite(groups$mean[groups$label == "criterion-unmet"])),
+            all(is.na(groups$mean[groups$label == "criterion-met"])))
+}
+
 implementation <- "src/Rcode/context_switch_heldout_summaries.R"
 if (!file.exists(implementation)) stop("Missing held-out choice summary implementation.", call. = FALSE)
 module <- new.env(parent = globalenv())
@@ -228,6 +260,7 @@ scratch <- tempfile("heldout_choice_summaries_", tmpdir = "data", fileext = ".rd
 tryCatch({
   saveRDS(fixture, scratch)
   fixture <- readRDS(scratch)
+  test_heldout_versioned_partial_summary(module, fixture)
   result <- module$summarize_heldout_choices(fixture$counts, fixture$labels, fixture$roster)
   test_heldout_mouse_summaries(result)
   test_heldout_inference(module, result, fixture, scratch)

@@ -217,6 +217,7 @@ test_choice_comparison_runner <- function(module, path) {
   full <- run(cohort_labels, roster_path, output, workers = 2L)
   full_counts <- readRDS(file.path(full, "choice_counts.rds"))
   stopifnot(nrow(full_counts$counts) == 54L, sum(is.na(full_counts$manifest$summary_sha256)) == 2L)
+  test_choice_versioned_publication(module, path, roster, cohort_labels, roster_path)
   write_persistence(1L)
   updated <- run(pilot_labels, roster_path, output, session_id = id)
   stopifnot(!identical(updated, pilot), !identical(readRDS(file.path(pilot, "choice_counts.rds")),
@@ -227,6 +228,51 @@ test_choice_comparison_runner <- function(module, path) {
   cat("changed", file = roster_path, append = TRUE)
   expect_choice_runner_error(run(pilot_labels, roster_path, output, session_id = id), "roster")
   test_choice_v2_cohort_summary(module, path)
+}
+
+# Inputs: choice runner environment, synthetic directory, roster and frozen
+# classifier/roster paths. Checks versioned publication and resolved paths.
+test_choice_versioned_publication <- function(module, path, roster, classifier, roster_path) {
+  rule_env <- new.env()
+  source("src/Rcode/tts_session_classification.R", local = rule_env)
+  rules <- rule_env$tts_expanded_session_rules()
+  version_one <- rules[rules$rule_id == "fitted_iqr_325", ]
+  version_two <- transform(version_one, rule_version = "2", spread_limit = 3.5)
+  directory <- file.path(path, "two choice rule versions")
+  dir.create(directory)
+  metadata <- readRDS(file.path(classifier, "metadata.rds"))
+  metadata$rules <- rbind(rules, version_two)
+  metadata$reference_rule <- rules[1L, ]
+  old <- readRDS(file.path(classifier, "labels.rds"))
+  labels <- rbind(old, transform(old, rule_id = version_one$rule_id),
+                  transform(old, rule_id = version_two$rule_id, rule_version = "2",
+                            label = c("criterion-unmet", "unavailable")))
+  saveRDS(metadata, file.path(directory, "metadata.rds"))
+  saveRDS(labels, file.path(directory, "labels.rds"))
+  files <- c("labels.rds", "metadata.rds")
+  saveRDS(list(cache_key = metadata$cache_key, output_sha256 = module$tts_cv_sha256(directory, files)),
+          file.path(directory, "complete.rds"))
+  roster$accuracy_summary <- paste0(sub("_block_performance.csv$", "", roster$input_csv),
+                                    "_post_first_correct_accuracy_summary.csv")
+  relocated <- file.path(path, "resolved accuracy summary.csv")
+  stopifnot(file.copy(roster$accuracy_summary[1L], relocated))
+  roster$accuracy_summary[1L] <- relocated
+  output <- file.path(path, "versioned choice output")
+  completed <- module$run_context_switch_choice_comparison(
+    directory, roster_path, output, rule_id = version_two$rule_id, workers = 1L,
+    rule_version = "2", resolved_roster = roster[2:1, ])
+  saved <- readRDS(file.path(completed, "metadata.rds"))
+  inference <- read.csv(file.path(completed, "inference.csv"))
+  estimates <- readRDS(file.path(completed, "mouse_estimates.rds"))
+  sources <- read.csv(file.path(completed, "choice_sources.csv"))
+  stopifnot(saved$rule_id == version_two$rule_id, saved$rule_version == "2",
+            identical(as.list(saved$rule), as.list(version_two)), nrow(saved$scope$sessions) == 2L,
+            nrow(inference) == 10L, all(inference$family_size == 5L),
+            all(inference$rule_version == 2L), all(inference$n_paired == 0L),
+            all(estimates$label[is.finite(estimates$mean)] == "criterion-unmet"),
+            identical(sources$summary_path[sources$session == roster$session[1L] &
+                      sources$outcome == "post_first_correct_accuracy"], relocated),
+            !is.null(module$read_choice_completion(completed, "inference.csv")))
 }
 
 implementation <- "src/Rcode/run_context_switch_choice_comparison.R"

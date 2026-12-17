@@ -254,6 +254,40 @@ test_saved_session_order_report <- function(module, scratch, script) {
   expect_session_order_error(module$plot_tts_session_order(run), "checksum|changed|hash")
 }
 
+# Inputs: order module and writable test directory. Checks that the alternate
+# version uses the saved rank and its own label, including in a scoped report.
+test_versioned_session_order <- function(module, scratch) {
+  sessions <- make_session_order_fixture()
+  run <- write_session_order_source(module, file.path(scratch, "versioned order input"), sessions)
+  metadata <- readRDS(file.path(run, "metadata.rds"))
+  rules <- module$tts_expanded_session_rules()
+  alternative <- transform(rules[2L, ], rule_version = "2", spread_limit = 3.5)
+  metadata$rules <- rbind(rules, alternative)
+  metadata$reference_rule <- rules[1L, ]
+  labels <- readRDS(file.path(run, "labels.rds"))
+  selected <- labels[labels$rule_id == alternative$rule_id, ]
+  id <- sessions$session[1L]
+  original <- selected$label[selected$session == id]
+  changed <- setdiff(c("criterion-met", "criterion-unmet"), original)
+  selected$label[selected$session == id] <- changed
+  selected$rule_version <- "2"
+  saveRDS(metadata, file.path(run, "metadata.rds"))
+  saveRDS(rbind(labels, selected), file.path(run, "labels.rds"))
+  files <- c("sessions.rds", "labels.rds", "metadata.rds")
+  saveRDS(list(cache_key = metadata$cache_key, output_sha256 = module$tts_cv_sha256(run, files)),
+          file.path(run, "complete.rds"))
+  output <- file.path(scratch, "versioned order output")
+  report <- module$plot_tts_session_order(run, rule_id = alternative$rule_id, rule_version = "2",
+                                          session_id = id, output_root = output)
+  saved <- readRDS(file.path(report, "metadata.rds"))
+  tables <- readRDS(file.path(report, "session_order_summary.rds"))
+  point <- tables$session_points
+  stopifnot(dirname(report) == output, saved$scope$type == "session", saved$rule_version == "2",
+            identical(as.list(saved$rule), as.list(alternative)), nrow(point) == 1L,
+            point$session == id, point$label == changed, point$session_order == sessions$session_order[1L],
+            tables$cohort_comparison$family_size == 1L, tables$cohort_comparison$n_paired == 0L)
+}
+
 script <- "src/Rcode/plot_tts_session_order.R"
 if (!file.exists(script)) stop("Missing recorded session-order implementation.", call. = FALSE)
 module <- new.env(parent = globalenv())
@@ -262,6 +296,7 @@ scratch <- tempfile("session_order_report_", tmpdir = "data")
 dir.create(scratch)
 tryCatch({
   test_session_order_summaries(module, make_session_order_fixture())
+  test_versioned_session_order(module, normalizePath(scratch))
   test_saved_session_order_report(module, normalizePath(scratch), normalizePath(script))
 }, finally = unlink(scratch, recursive = TRUE))
 cat("All session-order summary and figure tests passed.\n")

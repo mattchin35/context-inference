@@ -281,6 +281,50 @@ test_engagement_resolved_sources <- function(module, scratch) {
   stopifnot(inherits(error, "error"), grepl("correct side disagrees", conditionMessage(error)))
 }
 
+# Inputs: runner environment and writable scratch path. Checks that a measured
+# session survives an unavailable alternate label and that a cohort with
+# present trials but no block mapping retains all seven planned endpoints.
+test_engagement_versioned_unavailable <- function(module, scratch) {
+  directory <- file.path(scratch, "versioned engagement fixture")
+  dir.create(directory)
+  fixture <- make_engagement_runner_fixture(module, directory)
+  rule_env <- new.env()
+  source("src/Rcode/tts_session_classification.R", local = rule_env)
+  rules <- rule_env$tts_expanded_session_rules()
+  alternative <- transform(rules[2L, ], rule_version = "2", spread_limit = 3.5)
+  class_dir <- fixture$classification_run
+  metadata <- readRDS(file.path(class_dir, "metadata.rds"))
+  metadata$rules <- rbind(rules, alternative)
+  metadata$reference_rule <- rules[1L, ]
+  labels <- readRDS(file.path(class_dir, "labels.rds"))
+  selected <- transform(labels, rule_id = alternative$rule_id, rule_version = "2")
+  selected$label[1L] <- "unavailable"
+  saveRDS(metadata, file.path(class_dir, "metadata.rds"))
+  saveRDS(rbind(labels, selected), file.path(class_dir, "labels.rds"))
+  files <- c("metadata.rds", "labels.rds")
+  saveRDS(list(cache_key = metadata$cache_key, output_sha256 = module$tts_cv_sha256(class_dir, files)),
+          file.path(class_dir, "complete.rds"))
+  output <- file.path(directory, "versioned latency output")
+  roster <- transform(fixture$roster, trial_csv = fixture$raw_paths, accuracy_detail = fixture$mapping_paths)
+  pilot <- module$run_context_switch_engagement(fixture$cohort_dir, class_dir, output, fixture$pilot_id,
+    rule_id = alternative$rule_id, rule_version = "2", resolved_roster = roster[4:1, ])
+  measured <- read.csv(file.path(pilot, "session_selections.csv"))
+  stopifnot(nrow(measured) == 9L, all(measured$label == "unavailable"), any(measured$n_timed > 0L))
+
+  roster$accuracy_detail <- file.path(directory, paste0(roster$session, "_missing_mapping.csv"))
+  completed <- module$run_context_switch_engagement_batch(fixture$cohort_dir, class_dir, output, workers = 1L,
+    rule_id = alternative$rule_id, rule_version = "2", resolved_roster = roster)
+  saved <- readRDS(file.path(completed, "metadata.rds"))
+  inference <- read.csv(file.path(completed, "inference.csv"))
+  manifest <- saved$cache_key$manifest
+  stopifnot(identical(as.list(saved$rule), as.list(alternative)), saved$rule_version == "2",
+            setequal(saved$scope$sessions$session, roster$session),
+            nrow(inference) == 7L, sum(inference$family == "primary") == 1L,
+            sum(inference$family == "secondary") == 6L, all(inference$n_paired == 0L),
+            all(is.na(inference$mean_difference_s)), all(nzchar(inference$t_reason)),
+            all(file.exists(manifest$raw_path)), all(nzchar(manifest$unavailable_reason)))
+}
+
 # Run only as a standalone test so the fixture writer can also be sourced by
 # the orchestrator to save the synthetic pilot and cohort for report checks.
 if (sys.nframe() == 0L) {
@@ -296,6 +340,7 @@ if (sys.nframe() == 0L) {
   tryCatch({
     scratch <- normalizePath(scratch)
     fixture <- make_engagement_runner_fixture(module, scratch)
+    test_engagement_versioned_unavailable(module, scratch)
     test_engagement_dry_run(module, fixture, scratch)
     test_engagement_run_reuse(module, fixture, scratch)
     test_engagement_resolved_sources(module, scratch)
