@@ -32,7 +32,7 @@ test_report_trial_strip <- function(module) {
   )
   plot <- module$plot_report_trial_strip(trials[c(6L, 1L, 4L, 8L, 2L, 7L, 5L, 3L), ], 3L)
   layers <- main_report_layers(plot, c("GeomText", "GeomLabel"))
-  labels <- do.call(rbind, lapply(layers, `[`, c("x", "label")))
+  labels <- do.call(rbind, lapply(layers, `[`, c("x", "y", "label")))
   labels$label <- tolower(trimws(as.character(labels$label)))
 
   choices <- labels[labels$label %in% c("r", "right", "l", "left") & labels$x %in% 9:14, ]
@@ -48,6 +48,10 @@ test_report_trial_strip <- function(module) {
             any(grepl("block entry", labels$label[labels$x == 9L])),
             any(grepl("first correct", labels$label[labels$x == 12L])),
             any(grepl("next choice|post.anchor|choice 1", labels$label[labels$x == 13L])))
+  # Annotation rows must be inside the panel so they survive PNG clipping.
+  anchors <- grepl("block entry|first correct|next choice|post.anchor|choice 1", labels$label)
+  panel_top <- ggplot2::ggplot_build(plot)$layout$panel_params[[1L]]$y.range[2L]
+  stopifnot(all(labels$y[anchors] < panel_top))
   descriptions <- tolower(paste(c(labels$label, unlist(ggplot2::get_labs(plot))), collapse = " "))
   stopifnot(grepl("previous.*right", descriptions), grepl("new.*left", descriptions))
 }
