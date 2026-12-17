@@ -73,7 +73,7 @@ create_context_switch_report_fixture <- function(root = ".cache/context_switch_r
     feature = "B", lambda_choice = c("lambda.min", "lambda.1se", "both", "both"),
     model_formula = c(NA, NA, "rewards_plus_side", "rewards_x_side"), n_sessions = 2L, n_available = 2L,
     n_unavailable = 0L, n_changed = 1L, n_unchanged = 1L)
-  criterion_report <- file.path(cross, "tts_criterion/tts_criterion_2026-12-09_133459/figures/criterion_report_2026-12-09_133459")
+  criterion_report <- file.path(criterion, "figures/criterion_report_2026-12-09_133459")
   report_fixture_write_csv(file.path(criterion_report, "slope_condition_summary.csv"), criterion_summary)
   report_fixture_write_csv(file.path(criterion_report, "slope_condition_crossings.csv"),
     data.frame(comparison_scope = "across_penalties", mouse = "CT024", session = "CT024_2026-06-01_155121",
@@ -94,7 +94,8 @@ create_context_switch_report_fixture <- function(root = ".cache/context_switch_r
   mouse_groups$n_sessions <- ifelse(mouse_groups$label == "criterion-met", 2L, 1L)
   report_fixture_write_csv(file.path(order, "mouse_groups.csv"), mouse_groups)
   order_mice <- data.frame(mouse = sprintf("CT%03d", 1:9), n_paired = 9L, mean_difference = 9.17,
-    median_difference = 9.5, q1_difference = 7.5, q3_difference = 9.5, p_t_holm = .01)
+    median_difference = 9.5, q1_difference = 7.5, q3_difference = 9.5, ci_lower = 7.5,
+    ci_upper = 10.83, p_t_holm = .01)
   report_fixture_write_csv(file.path(order, "mouse_differences.csv"), transform(order_mice,
     paired = TRUE, difference = seq_len(9), n_met = 1L, n_unmet = 1L))
   report_fixture_write_csv(file.path(order, "cohort_comparison.csv"), order_mice[1L, ])
@@ -108,6 +109,8 @@ create_context_switch_report_fixture <- function(root = ".cache/context_switch_r
   report_fixture_write_csv(file.path(choice, "mouse_differences.csv"), choice_diff)
   report_fixture_write_csv(file.path(choice, "labels.csv"), data.frame(mouse = "CT024",
     session = c("CT024_2026-06-09_143852", "CT024_2026-06-01_155121"),
+    n_eligible = c(4L, 3L), B = c(0, .187), A = c(1.62, 3.41), residual_iqr = c(1, 3.53),
+    slope_pass = TRUE, intercept_pass = TRUE, iqr_pass = c(TRUE, FALSE),
     label = c("criterion-met", "criterion-unmet"), rule_id = "fitted_primary", rule_version = "1"))
   inference <- expand.grid(outcome = outcomes, contrast = c(paste0("choice_", 1:4), "average"),
     stringsAsFactors = FALSE)
