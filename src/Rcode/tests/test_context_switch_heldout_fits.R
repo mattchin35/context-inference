@@ -140,10 +140,20 @@ test_heldout_fit_parity <- function(module) {
             label$label == if (all(passes)) "criterion-met" else "criterion-unmet")
 
   changed <- f$blocks
-  changed$tts[changed$row_id %in% split$row_id[heldout]] <- 20
+  changed$tts[changed$row_id %in% split$row_id[heldout | split$predecessor_heldout]] <- 20
   changed$nrew[changed$row_id %in% split$row_id[heldout | split$predecessor_heldout]] <- 990
   changed_fit <- module$fit_split_label(split, changed, 12345L)
   stopifnot(identical(result, changed_fit))
+  observed <- module$observed_session_tts(training$tts)
+  stopifnot(is.data.frame(result$evidence), identical(result$evidence[names(observed)], observed),
+            result$evidence$n_eligible == nrow(training),
+            identical(result$evidence[c("B", "A", "residual_iqr", "fit_status")],
+                      result$label[c("B", "A", "residual_iqr", "fit_status")]))
+  rules <- module$tts_expanded_session_rules()
+  labels <- module$evaluate_tts_rules(result$evidence, rules)
+  stopifnot(identical(labels, module$evaluate_tts_rules(changed_fit$evidence, rules)),
+            identical(labels$design, rep("five_fold", 7L)), all(labels$fold == 2L),
+            identical(labels$label[1L], label$label))
   before <- heldout_fit_behavior(module, f, rep(FALSE, nrow(split)))
   after <- heldout_fit_behavior(module, f, heldout)
   cell <- before$design == "five_fold" & before$fold == 2L & before$portion == "heldout" &

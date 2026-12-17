@@ -177,6 +177,94 @@ write_expanded_classification_source <- function(scratch, sha256) {
 
 # Check persisted expanded output, primary compatibility, scope and cache identity.
 # Args: module environment, Rcode absolute path. Returns invisible NULL.
+# Check the shared evaluator against the seven established decisions and
+# confirm that CSV rules select versions exactly and reject invalid definitions.
+# Args: module environment and test directory path. Returns invisible NULL.
+test_versioned_rule_evaluation <- function(module, scratch) {
+  fixture <- make_expanded_classification_fixture(
+    observed = c(rep(3, 17L), rep(6, 3L)), B = -0.4, A = 4, iqr = 3.25)
+  evidence <- classify_expanded_fixture(module, fixture)$session
+  evidence$pct_tts_gt5 <- 99
+  rules <- module$tts_expanded_session_rules()
+  evaluated <- module$evaluate_tts_rules(evidence, rules)
+  stopifnot(identical(evaluated$rule_id, expanded_rule_ids()),
+            identical(evaluated$label, c("criterion-unmet", rep("criterion-met", 6L))),
+            all(evaluated$location_pass), identical(evaluated$spread_pass, c(FALSE, rep(TRUE, 6L))))
+
+  evidence$n_tts_gt5 <- NA_integer_
+  stopifnot(all(module$evaluate_tts_rules(evidence, rules)$label[3:4] == "unavailable"))
+  evidence$fit_status <- "fit_error"
+  evidence$reason <- "Synthetic fit failed"
+  failed <- module$evaluate_tts_rules(evidence, rules)
+  stopifnot(all(failed$label == "unavailable"), all(failed$reason == "Synthetic fit failed"))
+
+  version <- transform(rules[1L, ], rule_version = "02", abs_slope_limit = 0.4,
+                       slope_inclusive = TRUE, spread_limit = 3.25)
+  path <- file.path(scratch, "rules.csv")
+  write <- function(rows) utils::write.csv(rows, path, row.names = FALSE)
+  write(version)
+  registry <- module$read_tts_rule_registry(path)
+  selected <- module$select_tts_rule(registry, "fitted_primary", "02")
+  rownames(selected) <- NULL
+  stopifnot(identical(selected, version), nrow(registry) == 8L)
+  old <- module$select_tts_rule(registry, "fitted_primary", "1")
+  evidence$fit_status <- "ok"
+  versions <- module$evaluate_tts_rules(evidence, rbind(selected, old))
+  stopifnot(identical(versions$rule_version, c("02", "1")),
+            identical(versions$label, c("criterion-met", "criterion-unmet")))
+  expect_error <- function(expression, pattern) {
+    failure <- tryCatch(force(expression), error = identity)
+    stopifnot(inherits(failure, "error"), grepl(pattern, conditionMessage(failure), ignore.case = TRUE))
+  }
+  expect_error(module$select_tts_rule(registry, "fitted_primary", "2"), "rule|version")
+  candidates <- list(transform(version, location_field = "p90_tts"),
+                     transform(version, spread_field = "observed_mad_raw"),
+                     transform(version, slope_inclusive = "yes"),
+                     transform(version, spread_limit = Inf),
+                     transform(version, rule_version = "1"),
+                     version[, setdiff(names(version), "spread_limit")])
+  for (invalid in candidates) {
+    write(invalid)
+    expect_error(module$read_tts_rule_registry(path), "rule|limit|field|column")
+  }
+  invisible(NULL)
+}
+
+# Verify the same saved fits can be published with updated full-history ranks.
+# Args: module environment, completed synthetic criterion and scratch paths.
+# Returns invisible NULL. Rank is the one-based recorded task position.
+test_classification_rank_refresh <- function(module, source, scratch) {
+  rules <- module$tts_expanded_session_rules()
+  versions <- rbind(rules[1L, ], transform(rules[1L, ], rule_version = "2", abs_slope_limit = 0.6,
+                                            spread_limit = 100))
+  ranked <- data.frame(mouse = "A", session = c("A_2026-02-03_080000", "A_2026-02-03_160000",
+                                                "A_2026-02-04_160000"),
+                       session_order = c(2L, 3L, 4L))
+  result_paths <- utils::read.csv(file.path(source, "session_results.csv"))$result_path
+  hashes <- tools::md5sum(result_paths)
+  run <- function(roster) module$run_classification_request(
+    source, file.path(scratch, "ranked classification"), NULL, 1L, FALSE, FALSE,
+    expanded = TRUE, ranked_roster = roster, rules = versions, reference = versions[2L, ])
+  initial <- run(ranked)
+  stopifnot(identical(run(ranked), initial))
+  updated <- run(transform(ranked, session_order = session_order + 1L))
+  stopifnot(!identical(updated, initial), identical(tools::md5sum(result_paths), hashes))
+  read <- function(path, table) readRDS(file.path(path, paste0(table, ".rds")))
+  first <- read(initial, "sessions")
+  refreshed <- read(updated, "sessions")
+  labels <- read(updated, "labels")
+  key <- match(ranked$session, refreshed$session)
+  stopifnot(!anyNA(key), identical(first$session, refreshed$session),
+            identical(refreshed$session_order[key], ranked$session_order + 1L),
+            identical(first$B, refreshed$B),
+            identical(refreshed$label, labels$label[labels$rule_version == "2"]),
+            first$label[match("A_2026-02-03_080000", first$session)] == "criterion-met",
+            all(labels$label[labels$session == ranked$session[3L]] == "unavailable"),
+            identical(read(updated, "metadata")$rules, versions),
+            read(updated, "metadata")$rule_version == "2")
+  invisible(NULL)
+}
+
 test_expanded_classification_runs <- function(module, rcode_root) {
   data_dir <- file.path(dirname(dirname(rcode_root)), "data")
   if (!dir.exists(data_dir)) stopifnot(dir.create(data_dir))
@@ -212,6 +300,8 @@ test_expanded_classification_runs <- function(module, rcode_root) {
             identical(marker$cache_key, metadata$cache_key))
   reused <- module$run_tts_session_classification(source, session_id, output, expanded = TRUE)
   stopifnot(identical(reused, pilot))
+  test_versioned_rule_evaluation(module, scratch)
+  test_classification_rank_refresh(module, source, scratch)
   corrupted <- pilot_session
   corrupted$B <- -99
   saveRDS(corrupted, file.path(pilot, "sessions.rds"))

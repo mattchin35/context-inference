@@ -272,7 +272,7 @@ test_heldout_runner_resume <- function(module, fixture, output, first) {
   }
   changed <- run()
   change <- read_heldout_test_run(module, changed)
-  stopifnot(identical(invoked, changed_id), !identical(changed, repaired),
+  stopifnot(!length(invoked), !identical(changed, repaired),
             identical(change$choice_counts, original$choice_counts),
             all((change$session_index$result_path != original$session_index$result_path) ==
                   (change$session_index$session == changed_id)))
@@ -346,6 +346,76 @@ test_heldout_resolved_details <- function(module, fixture, scratch) {
             all(nzchar(persistence$unavailable_reason)))
 }
 
+# Verify a checksummed legacy result can supply fit evidence to newly scored
+# artifacts when the rule and detail bytes change. Args: runner module,
+# synthetic input paths and scratch directory. Returns invisible NULL.
+test_legacy_heldout_fit_reuse <- function(module, fixture, scratch) {
+  plan <- module$plan_heldout_request(fixture$cohort_dir, fixture$choice_run,
+                                     file.path(scratch, "legacy cache plan"), fixture$roster$session[1L], 1L)
+  job <- plan$jobs[[1L]]
+  direct_fit <- module$fit_heldout_session_labels
+  saved_fit <- direct_fit(job$assignments, job$blocks, job$cache_key$seed)
+  # Match the published legacy structure: no separate fit evidence table or
+  # observed fields. Keep the original inner folds and full precision fit.
+  label_fields <- setdiff(names(saved_fit$label),
+    c("n_eligible", "median_tts", "p90_tts", "observed_iqr", "observed_mad_raw", "n_tts_gt5",
+      "pct_tts_gt5", "location_pass", "spread_pass", "failure_combination"))
+  legacy <- c(job[c("blocks", "block_evidence", "assignments", "choice_counts")],
+              list(split_labels = saved_fit$label[label_fields], inner_folds = saved_fit$inner_folds,
+                   meta = list(generator = "fit_heldout_session_labels", cache_key = job$cache_key,
+                               units = module$heldout_units(), fitted_at = Sys.time())))
+  legacy$meta$cache_key$version <- "context_switch_heldout_v1"
+  legacy$meta$cache_key$rule <- module$tts_primary_session_rule()
+  legacy$meta$cache_key$fit <- NULL
+  path <- file.path(scratch, "published legacy heldout.rds")
+  saveRDS(legacy, path)
+  job$legacy_result <- cbind(job$key, result_path = path,
+                            result_sha256 = unname(module$heldout_path_hashes(path)))
+  job$path <- file.path(scratch, "regenerated heldout")
+  rules <- module$tts_expanded_session_rules()
+  job$rule <- transform(rules[rules$rule_id == "slow_15", ], rule_version = "2", abs_slope_limit = 0)
+  job$cache_key$detail_sha256[1L] <- paste(rep("d", 64L), collapse = "")
+  job$choice_counts$successes[which(job$choice_counts$successes > 0)[1L]] <- 0L
+
+  calls <- 0L
+  module$fit_heldout_session_labels <- function(...) {
+    calls <<- calls + 1L
+    direct_fit(...)
+  }
+  on.exit({
+    module$fit_heldout_session_labels <- direct_fit
+  })
+  current <- readRDS(module$persist_heldout_session(job, FALSE)$path)
+  stopifnot(calls == 0L, identical(current$choice_counts, job$choice_counts),
+            identical(current$inner_folds, legacy$inner_folds),
+            identical(current$split_labels[c("B", "A", "residual_iqr", "fit_status")],
+                      legacy$split_labels[c("B", "A", "residual_iqr", "fit_status")]),
+            all(current$split_labels$rule_id == "slow_15"), all(current$split_labels$rule_version == "2"),
+            all(current$split_labels$label[current$split_labels$fit_status == "ok"] == "criterion-unmet"),
+            all(current$fit_evidence$n_tts_gt5 == 0L),
+            identical(current$fit_evidence$n_eligible, current$split_labels$n_fit))
+
+  alternative <- job
+  alternative$rule <- transform(rules[rules$rule_id == "slow_15", ], rule_version = "3", spread_limit = 0)
+  alternative$legacy_result <- NULL
+  alternative$cache_key$detail_sha256[1L] <- paste(rep("e", 64L), collapse = "")
+  republished <- readRDS(module$persist_heldout_session(alternative, FALSE)$path)
+  stopifnot(calls == 0L, all(republished$split_labels$rule_version == "3"),
+            all(republished$split_labels$label[republished$split_labels$fit_status == "ok"] == "criterion-met"))
+
+  changed <- job
+  changed$blocks$tts[which(changed$blocks$row_id %in% changed$assignments$row_id[changed$assignments$fit_eligible])[1L]] <- 50
+  changed_result <- readRDS(module$persist_heldout_session(changed, FALSE)$path)
+  stopifnot(calls == 1L, any(changed_result$fit_evidence$n_tts_gt5 > 0L))
+
+  bad_hash <- job
+  bad_hash$path <- file.path(scratch, "bad legacy checksum")
+  bad_hash$legacy_result$result_sha256 <- paste(rep("0", 64L), collapse = "")
+  module$persist_heldout_session(bad_hash, FALSE)
+  stopifnot(calls == 2L)
+  invisible(NULL)
+}
+
 implementation <- "src/Rcode/run_context_switch_heldout.R"
 if (!file.exists(implementation)) stop("Missing held-out analysis runner implementation.", call. = FALSE)
 rcode <- normalizePath(dirname(implementation), mustWork = TRUE)
@@ -359,6 +429,7 @@ scratch <- normalizePath(scratch)
 tryCatch({
   fixture <- make_heldout_runner_fixture(module, scratch)
   test_heldout_runner_dry_plan(module, fixture, scratch)
+  test_legacy_heldout_fit_reuse(module, fixture, scratch)
   test_heldout_resolved_details(module, fixture, scratch)
   pilot_root <- file.path(scratch, "pilot outputs")
   batch_root <- file.path(scratch, "batch outputs")
