@@ -225,6 +225,18 @@ discover_context_switch_recording <- function(folder, mouse) {
   logs <- file.path(recording_dirs, paste0(basename(recording_dirs), ".log"))
   logs <- logs[file.exists(logs) & !dir.exists(logs)]
   log_ids <- sub("[.]log$", "", basename(logs))
+  valid_logs <- grepl(context_switch_session_pattern(), log_ids)
+  logs <- logs[valid_logs]
+  log_ids <- log_ids[valid_logs]
+  log_mice <- sub("_[0-9]{4}-[0-9]{2}-[0-9]{2}_[0-9]{6}$", "", log_ids)
+  canonical <- match(paste0(mouse, substring(log_ids, nchar(log_mice) + 1L)), log_ids)
+  aliases <- which(log_mice != mouse & !is.na(canonical))
+  # Keep the canonical log when a differently named copy matches it byte for byte.
+  duplicates <- aliases[context_switch_path_hashes(logs[aliases]) ==
+                        context_switch_path_hashes(logs[canonical[aliases]])]
+  kept <- !seq_along(log_ids) %in% duplicates
+  logs <- logs[kept]
+  log_ids <- log_ids[kept]
   trials <- files[endsWith(files, "_trials.csv")]
   trial_ids <- sub("(_augmented)?_trials[.]csv$", "", basename(trials))
   valid <- grepl(context_switch_session_pattern(), trial_ids)
@@ -254,7 +266,7 @@ discover_context_switch_recording <- function(folder, mouse) {
       stop("Mouse/session identity disagrees with trial CSV: ", trials[[index]], call. = FALSE)
     }
   }
-  ids <- unique(c(block_ids, trial_ids, log_ids[grepl(context_switch_session_pattern(), log_ids)]))
+  ids <- unique(c(block_ids, trial_ids, log_ids))
   expected_mouse <- sub("_[0-9]{4}-[0-9]{2}-[0-9]{2}_[0-9]{6}$", "", ids)
   if (any(expected_mouse != mouse)) stop("Recorded mouse ownership disagrees in ", folder, call. = FALSE)
   data.frame(mouse = rep(mouse, length(ids)), session = ids, processed_dir = rep(processed, length(ids)),
