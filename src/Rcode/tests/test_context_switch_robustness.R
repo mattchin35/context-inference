@@ -415,12 +415,16 @@ rule_comparison_fixture <- function(module, rule, alternate_membership = FALSE) 
                        design = c("five_fold", "ten_fold", "chronological"), stringsAsFactors = FALSE)
   # Both rules have four five-fold and five ten-fold measurements per mouse.
   # Their five-fold intersections are different in shared and held-out slices.
-  supported <- with(folds, ifelse(design == "five_fold",
-    ifelse(alternate_membership,
+  supported <- with(folds, {
+    five_fold <- if (alternate_membership) {
       ifelse(mouse == "B" & portion == "heldout", fold %in% c(1:3, 5),
-        ifelse((mouse == "B") == (portion == "shared"), fold %in% 2:5, fold %in% 1:4)),
-      ifelse((mouse == "B") == (portion == "shared"), fold %in% 1:4, fold %in% 2:5)),
-    ifelse(design == "ten_fold", if (alternate_membership) fold %in% 2:6 else fold %in% 1:5, fold == 1L)))
+             ifelse((mouse == "B") == (portion == "shared"), fold %in% 2:5, fold %in% 1:4))
+    } else {
+      ifelse(mouse != "B" & portion == "shared", fold %in% 2:5, fold %in% 1:4)
+    }
+    ten_fold <- if (alternate_membership) fold %in% 2:6 else fold %in% 1:5
+    ifelse(design == "five_fold", five_fold, ifelse(design == "ten_fold", ten_fold, fold == 1L))
+  })
   folds <- folds[supported, ]
   folds$outcome <- outcome
   folds$contrast <- "average"
