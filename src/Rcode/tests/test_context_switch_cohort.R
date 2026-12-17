@@ -128,6 +128,22 @@ test_cohort_source_integrity <- function(module, fixture, root) {
   duplicate <- file.path(root, "XA801", "XA801_20260601_duplicate_latent_inference")
   tryCatch(cohort_error(resolve(parse(c(fixture$args, "--preview"))), "duplicate|ambiguous"),
            finally = unlink(duplicate, recursive = TRUE))
+
+  # A legacy spelling can name a byte-identical copy of the canonical log.
+  session <- fixture$selected[1L]
+  recordings <- file.path(dirname(dirname(path)), "rpi")
+  alias <- sub("^XA801", "XA0801", session)
+  alias_dir <- file.path(recordings, alias)
+  canonical_log <- file.path(recordings, session, paste0(session, ".log"))
+  alias_log <- file.path(alias_dir, paste0(alias, ".log"))
+  stopifnot(dir.create(alias_dir), file.copy(canonical_log, alias_log))
+  tryCatch({
+    resolved <- resolve(parse(c(fixture$args, "--preview")))
+    stopifnot(identical(resolved$roster$session, fixture$selected),
+              identical(resolved$roster$recording[1L], canonical_log))
+    writeLines("a different recording", alias_log)
+    cohort_error(resolve(parse(c(fixture$args, "--preview"))), "ownership")
+  }, finally = unlink(alias_dir, recursive = TRUE))
   invisible(NULL)
 }
 
