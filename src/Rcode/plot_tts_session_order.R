@@ -267,20 +267,34 @@ session_order_inference_methods <- function() {
        historical_sign = list(method = "exact sign test", alternative = "two.sided", p_raw = "p_value"))
 }
 
-# Inputs: completed expanded cohort run directory and optional mouse ID.
-# Returns the new report path. The pilot uses one mouse, and the full report
-# includes the paired comparison. Reads canonical RDS inputs; writes a report
-# with saved tables, figure files, logs, source snapshots and checksums.
-plot_tts_session_order <- function(run_dir, mouse = NULL) {
-  if (!requireNamespace("ggplot2", quietly = TRUE)) stop("ggplot2 is required to render session-order figures.")
+# Inputs: completed classifier directory, optional mouse or full session ID,
+# rule ID/version and output root (character scalars), and render (logical).
+# Returns a path with numeric tables, source checksums and optional figures.
+plot_tts_session_order <- function(run_dir, mouse = NULL, rule_id = "fitted_primary", rule_version = "1",
+                                   session_id = NULL, output_root = NULL, render = TRUE) {
+  if (!is.logical(render) || length(render) != 1L || is.na(render)) stop("render must be a logical scalar.")
+  if (render && !requireNamespace("ggplot2", quietly = TRUE)) stop("ggplot2 is required to render session-order figures.")
   run_dir <- absolute_tts_cv_path(run_dir, must_exist = TRUE)
-  saved <- read_classification_report(run_dir)
-  if (saved$metadata$rule_id != "fitted_primary" || saved$metadata$rule_version != "1" ||
-      saved$metadata$scope$type != "cohort") stop("Use a completed expanded fitted_primary version 1 cohort run.")
+  saved <- read_classification_report(run_dir, allow_versioned = TRUE)
+  rules <- saved$metadata$rules
+  if (is.null(rules)) rules <- tts_expanded_session_rules()
+  rule <- select_tts_rule(rules, rule_id, rule_version)
+  if (!is.null(mouse) && !is.null(session_id)) stop("Choose a mouse or one full session ID.")
+  if (is.null(session_id) && identical(saved$metadata$scope$type, "session")) {
+    session_id <- saved$metadata$scope$sessions$session
+  }
   fields <- c("mouse", "session", "session_date", "session_order", "label", "reason")
   classification_columns(saved$sessions, fields, "saved session evidence")
   order_limits <- c(1, max(saved$sessions$session_order))
-  scoped <- saved$sessions[fields]
+  labels <- saved$labels[saved$labels$rule_id == rule_id & saved$labels$rule_version == rule_version, ]
+  scoped <- merge(saved$sessions[setdiff(fields, c("label", "reason"))],
+                  labels[c("mouse", "session", "label", "reason")], by = c("mouse", "session"), sort = FALSE)
+  if (nrow(scoped) != nrow(saved$sessions)) stop("Selected labels are missing scoped session owners.")
+  if (!is.null(session_id)) {
+    classification_ids(session_id, "session_id")
+    if (length(session_id) != 1L || !session_id %in% scoped$session) stop("Unknown full session ID for this classifier.")
+    scoped <- scoped[scoped$session == session_id, ]
+  }
   if (!is.null(mouse)) {
     classification_ids(mouse, "mouse")
     if (length(mouse) != 1L || !mouse %in% scoped$mouse) stop("Unknown mouse for this classification run.")
@@ -290,7 +304,8 @@ plot_tts_session_order <- function(run_dir, mouse = NULL) {
   tables <- summarize_session_order(scoped)
   if (is.null(mouse)) tables <- c(tables, compare_session_order(tables$mouse_groups))
   tables$order_limits <- order_limits
-  report <- new_classification_directory(file.path(run_dir, "figures", "session_order"))
+  if (is.null(output_root)) output_root <- file.path(run_dir, "figures", "session_order")
+  report <- new_classification_directory(absolute_tts_cv_path(output_root))
   log <- file.path(report, "report.log")
   writeLines(c(paste("Started", format(Sys.time(), usetz = TRUE)), paste("Input", run_dir),
     paste("Sessions", paste(tables$session_points$session, collapse = ", "))), log)
@@ -301,16 +316,18 @@ plot_tts_session_order <- function(run_dir, mouse = NULL) {
     for (name in names(csv_tables)) {
       utils::write.csv(csv_tables[[name]], file.path(report, paste0(name, ".csv")), row.names = FALSE, na = "")
     }
-    render_session_order_report(path, report)
+    if (render) render_session_order_report(path, report)
     scripts <- c(tts_cv_source_names(), "run_tts_session_classification.R", "tts_session_classification.R",
       "plot_tts_session_classification.R", "context_switch_paired_inference.R", basename(.session_order_file))
     hashes <- tts_cv_sha256(dirname(.session_order_file), scripts)
     snapshot_tts_cv_sources(report, hashes)
     metadata <- list(generator = "plot_tts_session_order", version = "2", source_run = run_dir,
-      source_marker_sha256 = saved$marker_sha256, source_sha256 = hashes, rule_id = "fitted_primary", rule_version = "1",
-      scope = list(type = if (is.null(mouse)) "cohort" else "mouse", sessions = tables$session_points[c("mouse", "session")]),
+      source_marker_sha256 = saved$marker_sha256, source_sha256 = hashes, rule_id = rule_id, rule_version = rule_version,
+      rule = rule, scope = list(type = if (!is.null(session_id)) "session" else if (is.null(mouse)) "cohort" else "mouse",
+                                sessions = tables$session_points[c("mouse", "session")]),
       units = c(order = "recorded-session position", difference = "recorded-session positions"),
-      quantile_type = 7L, r_version = R.version.string, ggplot2_version = as.character(utils::packageVersion("ggplot2")))
+      quantile_type = 7L, r_version = R.version.string,
+      ggplot2_version = if (render) as.character(utils::packageVersion("ggplot2")))
     if (!is.null(tables$cohort_comparison)) {
       metadata$inference_methods <- session_order_inference_methods()
       metadata$inference_family_size <- 1L

@@ -21,9 +21,9 @@ classification_groups <- c("criterion-met", "criterion-unmet", "unavailable")
 classification_group_names <- c("Higher performance", "Lower performance", "Unavailable")
 classification_group_colors <- c("#246E9C", "#BE5F27", "#686C73")
 
-# Open a verified run. Input: absolute path of a saved expanded classification.
-# Returns the canonical evidence and rule label data frames and run identities.
-read_classification_report <- function(run_dir) {
+# Inputs: saved expanded classifier path and logical opt-in to its versioned
+# registry. Returns the verified evidence, rule labels and run identities.
+read_classification_report <- function(run_dir, allow_versioned = FALSE) {
   files <- c("sessions.rds", "labels.rds", "metadata.rds")
   marker <- readRDS(file.path(run_dir, "complete.rds"))
   if (!all(files %in% names(marker$output_sha256)) ||
@@ -41,10 +41,15 @@ read_classification_report <- function(run_dir) {
                                     "spread_pass", "failure_combination", "reason"), "expanded labels")
   primary <- labels[labels$rule_id == metadata$rule_id & labels$rule_version == metadata$rule_version, ]
   rules <- unique(labels[c("rule_id", "rule_version")])
+  expected <- if (allow_versioned && !is.null(metadata$rules)) {
+    validate_tts_rules(metadata$rules)[c("rule_id", "rule_version")]
+  } else tts_expanded_session_rules()[c("rule_id", "rule_version")]
+  n_rules <- nrow(expected)
   if (!nrow(sessions) || anyDuplicated(sessions[keys]) || anyDuplicated(sessions[c("mouse", "session_order")]) ||
-      nrow(rules) != 7L || anyDuplicated(labels[c(keys, "rule_id", "rule_version")]) ||
-      nrow(merge(sessions[keys], labels, by = keys)) != 7L * nrow(sessions) ||
-      nrow(labels) != 7L * nrow(sessions) || any(!labels$label %in% classification_groups) ||
+      nrow(rules) != n_rules || nrow(merge(rules, expected)) != n_rules ||
+      anyDuplicated(labels[c(keys, "rule_id", "rule_version")]) ||
+      nrow(merge(sessions[keys], labels, by = keys)) != n_rules * nrow(sessions) ||
+      nrow(labels) != n_rules * nrow(sessions) || any(!labels$label %in% classification_groups) ||
       any(!sessions$agreement %in% c("all_met", "all_unmet", "mixed", "unavailable")) ||
       anyNA(sessions$session_order) || anyNA(sessions$session_date)) stop("Invalid expanded classification keys.")
   observed <- merge(sessions[c(keys, "label")], primary[c(keys, "label")], by = keys)

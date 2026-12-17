@@ -16,11 +16,13 @@ source(file.path(dirname(normalizePath(.heldout_batch_file, mustWork = TRUE)), "
 rm(.heldout_batch_file, .heldout_batch_frame)
 
 # Inputs: cohort, whole-session reference and output-root paths; positive
-# worker count or NULL, and logical flags. Returns an absolute completed run
-# directory or an in-memory read-only plan. Fits are parallel across sessions.
+# worker count or NULL, logical flags, exact rule keys and optional resolved
+# owners and legacy index. Returns a completed path or read-only plan.
 run_context_switch_heldout_batch <- function(cohort_dir, choice_run, output_root, workers = NULL,
-                                            dry_run = FALSE, rerun = FALSE) {
-  run_heldout_request(cohort_dir, choice_run, output_root, session_id = NULL, workers, dry_run, rerun)
+                                            dry_run = FALSE, rerun = FALSE, rule_id = "fitted_primary",
+                                            rule_version = "1", resolved_roster = NULL, legacy_index = NULL) {
+  run_heldout_request(cohort_dir, choice_run, output_root, session_id = NULL, workers, dry_run, rerun,
+                      rule_id, rule_version, resolved_roster, legacy_index)
 }
 
 if (sys.nframe() == 0L) {

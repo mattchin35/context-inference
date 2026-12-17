@@ -14,16 +14,19 @@ source(file.path(.heldout_summary_dir, "tts_session_classification.R"), local = 
 source(file.path(.heldout_summary_dir, "context_switch_choice_summaries.R"), local = TRUE)
 rm(.heldout_summary_file, .heldout_summary_frame, .heldout_summary_dir)
 
-# Inputs: count_split_choices() count rows and one primary split label per
+# Inputs: count_split_choices() count rows and one selected split label per
 # mouse/session/design/fold, for every session in the nonempty owned roster.
-# infer is a logical scalar, and designs names the requested complete designs.
+# infer is a logical scalar, designs names complete designs, and rule is one
+# exact registry row. Unknown counts require an unavailable_reason string.
 # Returns a named list of session_estimates, mouse_fold_means, fold_differences,
 # mouse_estimates, cohort_estimates, mouse_differences and inference. Group
 # means and SDs are proportions; paired effects, SDs and intervals are pp.
 # infer = FALSE skips all tests and returns NULL in the inference field.
 summarize_heldout_choices <- function(counts, labels, roster, infer = TRUE,
-                                      designs = c("five_fold", "ten_fold", "chronological")) {
-  rule <- tts_primary_session_rule()
+                                      designs = c("five_fold", "ten_fold", "chronological"),
+                                      rule = tts_expanded_session_rules()[1L, ]) {
+  rule <- validate_tts_rules(rule)
+  if (nrow(rule) != 1L) stop("Summarize one versioned held-out rule.", call. = FALSE)
   minimum <- c(five_fold = 3L, ten_fold = 5L, chronological = 1L)
   plan <- data.frame(design = rep(names(minimum), c(5L, 10L, 1L)), fold = c(1:5, 1:10, 1L))
   if (!is.logical(infer) || length(infer) != 1L || is.na(infer) ||
@@ -38,10 +41,13 @@ summarize_heldout_choices <- function(counts, labels, roster, infer = TRUE,
     count_rows <- counts$design == slice$design & counts$fold == slice$fold & counts$portion == slice$portion
     label_rows <- labels$design == slice$design & labels$fold == slice$fold
     summary <- summarize_context_switch_choices(counts[count_rows, setdiff(names(counts), slice_fields)],
-                                                 labels[label_rows, ], roster, rule$id, rule$version)
+                                                 labels[label_rows, ], roster, rule$rule_id, rule$rule_version)
     session <- summary$session_estimates
+    missing <- if (is.null(session$unavailable_reason)) rep(FALSE, nrow(session))
+               else nzchar(session$unavailable_reason, keepNA = TRUE) %in% TRUE
     session$contribution_status <- ifelse(session$label == "unavailable", "unavailable_label",
-                                          ifelse(is.finite(session$value), "contributing", "no_choice_support"))
+      ifelse(is.finite(session$value), "contributing", "no_choice_support"))
+    session$contribution_status[missing] <- "unavailable_counts"
     mouse <- summary$mouse_estimates[summary$mouse_estimates$stratum == "combined", ]
     keys <- c("mouse", "label", cells)
     contributing <- session[session$contribution_status == "contributing" & session$stratum == "combined", ]
@@ -50,6 +56,16 @@ summarize_heldout_choices <- function(counts, labels, roster, infer = TRUE,
       ids <- stats::aggregate(contributing["session"], contributing[keys], combine_choice_session_ids)
       mouse$session_ids <- ids$session[match(heldout_summary_keys(mouse, keys), heldout_summary_keys(ids, keys))]
       mouse$session_ids[is.na(mouse$session_ids)] <- ""
+    }
+    mouse$unavailable_session_ids <- rep("", nrow(mouse))
+    unknown <- session[missing & session$stratum == "combined" & session$label %in% choice_labels, ]
+    if (nrow(unknown)) {
+      ids <- stats::aggregate(unknown["session"], unknown[keys], combine_choice_session_ids)
+      match_ids <- match(heldout_summary_keys(mouse, keys), heldout_summary_keys(ids, keys))
+      mouse$unavailable_session_ids[!is.na(match_ids)] <- ids$session[match_ids[!is.na(match_ids)]]
+      known <- session[!missing & session$stratum == "combined" & session$label %in% choice_labels, ]
+      unknown_only <- !is.na(match_ids) & !heldout_summary_keys(mouse, keys) %in% heldout_summary_keys(known, keys)
+      mouse[unknown_only, c("blocks", "starting_blocks", "remaining_blocks")] <- NA_real_
     }
     mouse$single_session <- mouse$n_sessions == 1L
     mouse$single_block <- ifelse(mouse$measure == "retention", mouse$starting_blocks == 1L, mouse$blocks == 1L)
@@ -65,14 +81,15 @@ summarize_heldout_choices <- function(counts, labels, roster, infer = TRUE,
   plotted <- differences[!is.na(differences$position), ]
   mouse_keys <- c("design", "portion", "mouse", "rule_id", "rule_version", cells,
                   "paired", "n_paired_folds", "minimum_folds", "fold_ids", "reason")
-  support <- c("mean", "session_ids", "n_sessions", "blocks", "starting_blocks", "remaining_blocks")
+  support <- c("mean", "session_ids", "n_sessions", "blocks", "starting_blocks", "remaining_blocks",
+               "unavailable_session_ids")
   mouse <- do.call(rbind, lapply(seq_along(choice_labels), function(index) {
     suffix <- c("_met", "_unmet")[index]
     group <- stats::setNames(plotted[paste0(support, suffix)], support)
     cbind(plotted[mouse_keys], label = choice_labels[index], group)
   }))
   cohort_keys <- c("design", "portion", "label", "rule_id", "rule_version", cells)
-  cohort <- choice_group_moments(mouse, cohort_keys, mouse$mean)
+  cohort <- choice_group_moments(mouse, cohort_keys, ifelse(mouse$paired, mouse$mean, NA_real_))
   names(cohort)[names(cohort) == "n"] <- "n_mice"
 
   inference <- if (infer) infer_heldout_designs(differences, unique(plan[c("design", "portion")]), rule)
@@ -84,7 +101,8 @@ summarize_heldout_choices <- function(counts, labels, roster, infer = TRUE,
 }
 
 # Inputs: final mouse differences, one planned row per design/portion, and
-# the primary rule. Returns ten test rows per design/portion in effect pp.
+# one rule definition (legacy identity list or registry row). Returns ten
+# inferential rows per design/portion with effects in percentage points.
 infer_heldout_designs <- function(differences, plan, rule) {
   keep <- differences$measure == "choice_probability" & differences$stratum == "combined" &
     differences$contrast %in% c(paste0("choice_", 1:4), "average") & differences$paired
@@ -92,7 +110,8 @@ infer_heldout_designs <- function(differences, plan, rule) {
   inference <- do.call(rbind, lapply(seq_len(nrow(plan)), function(index) {
     slice <- plan[index, ]
     selected <- differences$design == slice$design & differences$portion == slice$portion
-    estimates <- infer_choice_differences(differences[selected, ], rule$id, rule$version)
+    estimates <- infer_choice_differences(differences[selected, ],
+      if (is.data.frame(rule)) rule$rule_id else rule$id, if (is.data.frame(rule)) rule$rule_version else rule$version)
     estimates[c("design", "portion")] <- slice
     estimates
   }))
@@ -105,7 +124,8 @@ infer_heldout_designs <- function(differences, plan, rule) {
 # choice outcome. Retains both arms' support and reasons even without pairing.
 pair_heldout_folds <- function(fold_means) {
   keys <- c("design", "fold", "portion", "mouse", "rule_id", "rule_version", "outcome", "stratum", "measure")
-  support <- c("mean", "n_sessions", "session_ids", "blocks", "starting_blocks", "remaining_blocks")
+  support <- c("mean", "n_sessions", "session_ids", "blocks", "starting_blocks", "remaining_blocks",
+               "unavailable_session_ids")
   fields <- c(keys, "position", support)
   folds <- merge(fold_means[fold_means$label == choice_labels[1L], fields],
                  fold_means[fold_means$label == choice_labels[2L], fields],
@@ -118,7 +138,7 @@ pair_heldout_folds <- function(fold_means) {
   folds$reason <- ifelse(folds$paired, "", ifelse(met, "no_unmet_sessions",
                                                  ifelse(unmet, "no_met_sessions", "no_group_support")))
   probability <- folds[folds$measure == "choice_probability" & folds$position %in% 1:4, ]
-  ids <- c("session_ids_met", "session_ids_unmet")
+  ids <- c("session_ids_met", "session_ids_unmet", "unavailable_session_ids_met", "unavailable_session_ids_unmet")
   averages <- complete_choice_averages(probability, keys, c("mean_met", "mean_unmet", "difference_pp"), ids)
   planned <- probability[probability$position == 1L, keys]
   averages <- merge(planned, averages, by = keys, all.x = TRUE)
@@ -129,6 +149,8 @@ pair_heldout_folds <- function(fold_means) {
   for (side in c("_met", "_unmet")) {
     names_field <- paste0("session_ids", side)
     averages[[names_field]][is.na(averages[[names_field]])] <- ""
+    unavailable_field <- paste0("unavailable_session_ids", side)
+    averages[[unavailable_field]][is.na(averages[[unavailable_field]])] <- ""
     listed <- strsplit(averages[[names_field]], ";", fixed = TRUE)
     averages[[paste0("n_sessions", side)]] <- lengths(listed)
     for (field in c("blocks", "starting_blocks", "remaining_blocks")) averages[[paste0(field, side)]] <- NA_real_
@@ -154,16 +176,20 @@ average_heldout_folds <- function(folds, minimum) {
     row$reason <- if (row$paired) "" else if (row$n_paired_folds == 0L) {
       "no_paired_folds"
     } else "insufficient_paired_folds"
-    for (column in c("mean_met", "mean_unmet", "difference_pp")) {
-      row[[column]] <- if (row$paired) mean(supported[[column]]) else NA_real_
-    }
+    row$difference_pp <- if (row$paired) mean(supported$difference_pp) else NA_real_
     for (side in c("_met", "_unmet")) {
-      ids <- combine_choice_session_ids(supported[[paste0("session_ids", side)]])
+      mean_column <- paste0("mean", side)
+      arm <- if (row$paired) supported else rows[is.finite(rows[[mean_column]]), ]
+      row[[mean_column]] <- if (nrow(arm)) mean(arm[[mean_column]]) else NA_real_
+      ids <- combine_choice_session_ids(arm[[paste0("session_ids", side)]])
       row[[paste0("session_ids", side)]] <- ids
       row[[paste0("n_sessions", side)]] <- length(strsplit(ids, ";", fixed = TRUE)[[1L]])
+      unavailable_field <- paste0("unavailable_session_ids", side)
+      row[[unavailable_field]] <- combine_choice_session_ids(rows[[unavailable_field]])
       for (field in c("blocks", "starting_blocks", "remaining_blocks")) {
         column <- paste0(field, side)
-        row[[column]] <- if (row$contrast == "average") NA_real_ else sum(supported[[column]], na.rm = TRUE)
+        known <- !nzchar(row[[unavailable_field]]) || any(!is.na(rows[[column]]))
+        row[[column]] <- if (row$contrast == "average" || !known) NA_real_ else sum(arm[[column]], na.rm = TRUE)
       }
     }
     row
@@ -171,7 +197,7 @@ average_heldout_folds <- function(folds, minimum) {
 }
 
 # Inputs: count and label frames and owned roster from summarize_heldout_choices,
-# planned design/fold pairs and primary rule list. Returns invisible NULL or
+# planned design/fold pairs and the exact rule registry row. Returns invisible NULL or
 # rejects incomplete keys, foreign records or malformed counts before joins.
 validate_heldout_summary_inputs <- function(counts, labels, roster, plan, rule) {
   session_fields <- c("mouse", "session")
@@ -187,8 +213,8 @@ validate_heldout_summary_inputs <- function(counts, labels, roster, plan, rule) 
   label_keys <- heldout_summary_keys(labels, scope)
   if (anyDuplicated(label_keys) || !setequal(label_keys, expected_keys) ||
       !all(labels$label %in% c(choice_labels, "unavailable") &
-           labels$rule_id %in% rule$id & labels$rule_version %in% rule$version)) {
-    stop("Held-out labels must cover each scoped session and split with one primary rule label.", call. = FALSE)
+           labels$rule_id %in% rule$rule_id & labels$rule_version %in% rule$rule_version)) {
+    stop("Held-out labels must cover each scoped session and split for the selected rule.", call. = FALSE)
   }
   grid <- heldout_count_grid()
   if (nrow(counts) != 2L * nrow(grid) * nrow(planned) ||
@@ -198,11 +224,15 @@ validate_heldout_summary_inputs <- function(counts, labels, roster, plan, rule) 
       !all(heldout_summary_keys(counts, cells) %in% heldout_summary_keys(grid, cells))) {
     stop("Held-out counts must cover all scoped sessions, split portions and choice cells.", call. = FALSE)
   }
+  unknown <- is.na(counts$blocks) & is.na(counts$successes)
+  reason <- counts$unavailable_reason
   if (!is.numeric(counts$blocks) || !is.numeric(counts$successes) ||
-      !all(is.finite(counts$blocks) & is.finite(counts$successes) &
-           counts$blocks == floor(counts$blocks) & counts$successes == floor(counts$successes) &
-           counts$successes >= 0 & counts$successes <= counts$blocks)) {
-    stop("Held-out counts require valid nonmissing integer successes and denominators.", call. = FALSE)
+      !all(is.finite(counts$blocks[!unknown]) & is.finite(counts$successes[!unknown]) &
+           counts$blocks[!unknown] == floor(counts$blocks[!unknown]) &
+           counts$successes[!unknown] == floor(counts$successes[!unknown]) &
+           counts$successes[!unknown] >= 0 & counts$successes[!unknown] <= counts$blocks[!unknown]) ||
+      (any(unknown) && (is.null(reason) || !all(nzchar(reason[unknown], keepNA = TRUE) %in% TRUE)))) {
+    stop("Held-out counts require valid integer successes and denominators or a reason for both missing.", call. = FALSE)
   }
   invisible(NULL)
 }

@@ -21,24 +21,28 @@ source(file.path(.engagement_runner_dir, "context_switch_engagement_summaries.R"
 rm(.engagement_runner_file, .engagement_runner_frame)
 
 # Args: character paths to a frozen cohort, verified classification, and
-# output root, one full session ID, and logical dry_run/rerun flags. Returns
-# a read-only plan or absolute completed analysis path. Latencies use seconds.
+# output root, one full session ID, logical flags, exact rule keys and optional
+# resolved owner rows. Returns a read-only plan or completed path. Times use seconds.
 run_context_switch_engagement <- function(cohort_dir, classification_run, output_root, session_id,
-                                          dry_run = FALSE, rerun = FALSE) {
+                                          dry_run = FALSE, rerun = FALSE, rule_id = "fitted_primary",
+                                          rule_version = "1", resolved_roster = NULL) {
   if (is.null(session_id)) stop("Specify one full session ID.", call. = FALSE)
-  run_engagement_request(cohort_dir, classification_run, output_root, session_id, 1L, dry_run, rerun)
+  run_engagement_request(cohort_dir, classification_run, output_root, session_id, 1L, dry_run, rerun,
+                         rule_id, rule_version, resolved_roster)
 }
 
 # Args: run paths and flags as above; NULL session_id scopes the frozen roster,
 # and workers is a positive integer or NULL. Returns the plan or completed path.
-run_engagement_request <- function(cohort_dir, classification_run, output_root, session_id, workers, dry_run, rerun) {
+run_engagement_request <- function(cohort_dir, classification_run, output_root, session_id, workers, dry_run, rerun,
+                                   rule_id = "fitted_primary", rule_version = "1", resolved_roster = NULL) {
   for (flag in list(dry_run, rerun)) {
     if (!is.logical(flag) || length(flag) != 1L || is.na(flag)) {
       stop("dry_run and rerun must be logical scalars.", call. = FALSE)
     }
   }
   started <- proc.time()[["elapsed"]]
-  plan <- plan_engagement_request(cohort_dir, classification_run, output_root, session_id, workers)
+  plan <- plan_engagement_request(cohort_dir, classification_run, output_root, session_id, workers,
+                                  rule_id, rule_version, resolved_roster)
   if (dry_run) return(plan)
   if (!rerun) {
     completed <- find_engagement_run(plan)
@@ -53,7 +57,7 @@ run_engagement_request <- function(cohort_dir, classification_run, output_root, 
                     paste("Frozen cohort", plan$cohort_dir), paste("Classification", plan$classification_run),
                     paste("Sessions", paste(plan$manifest$session, collapse = ", ")))
   tryCatch({
-    indices <- seq_len(nrow(plan$manifest))
+    indices <- which(plan$manifest$unavailable_reason == "")
     run_one <- function(i) {
       tryCatch(collect_engagement_session(plan, i, rerun), error = function(failure) list(error = conditionMessage(failure)))
     }
@@ -61,9 +65,10 @@ run_engagement_request <- function(cohort_dir, classification_run, output_root, 
       results <- parallel::mclapply(indices, run_one, mc.cores = plan$workers, mc.preschedule = FALSE)
     } else results <- lapply(indices, run_one)
     failures <- character()
-    for (i in indices) {
+    for (position in seq_along(indices)) {
+      i <- indices[position]
       session <- plan$manifest$session[i]
-      result <- results[[i]]
+      result <- results[[position]]
       if (is.null(result) || inherits(result, "try-error") || !is.null(result$error)) {
         reason <- if (is.list(result)) result$error else "Session worker stopped before returning a result."
         failures <- c(failures, paste(session, reason))
@@ -80,10 +85,12 @@ run_engagement_request <- function(cohort_dir, classification_run, output_root, 
   directory
 }
 
-# Args: cohort/classifier/output paths, optional session ID and worker count.
+# Args: cohort/classifier/output paths, optional session ID, worker count,
+# exact rule ID/version and resolved owner paths keyed by mouse and session.
 # Returns a read-only plan with scoped frozen inputs, the E0-compatible source
 # manifest, verified labels and versioned analysis and session cache identities.
-plan_engagement_request <- function(cohort_dir, classification_run, output_root, session_id, workers) {
+plan_engagement_request <- function(cohort_dir, classification_run, output_root, session_id, workers,
+                                    rule_id = "fitted_primary", rule_version = "1", resolved_roster = NULL) {
   cohort_dir <- absolute_tts_cv_path(cohort_dir, must_exist = TRUE)
   frozen_paths <- c("blocks.csv", "audit.csv", "session_paths.csv")
   frozen_sha256 <- tts_cv_sha256(cohort_dir, frozen_paths)
@@ -93,10 +100,8 @@ plan_engagement_request <- function(cohort_dir, classification_run, output_root,
   }
   cohort <- read_tts_cv_cohort(cohort_dir)
   roster_path <- file.path(cohort_dir, "session_paths.csv")
-  plan <- plan_choice_comparison(classification_run, roster_path, output_root, session_id, "fitted_primary", workers)
-  if (!identical(plan$rule_version, "1") || any(!plan$labels$label %in% choice_labels)) {
-    stop("Engagement requires verified criterion labels from fitted_primary version 1.", call. = FALSE)
-  }
+  plan <- plan_choice_comparison(classification_run, roster_path, output_root, session_id, rule_id, workers,
+                                 rule_version, resolved_roster)
   if (!identical(frozen_sha256, tts_cv_sha256(cohort_dir, frozen_paths))) {
     stop("Frozen cohort inputs changed while planning engagement.", call. = FALSE)
   }
@@ -114,20 +119,40 @@ plan_engagement_request <- function(cohort_dir, classification_run, output_root,
   }
   raw <- choice_session_paths(roster, "trial_csv", "_trials.csv")
   detail <- choice_session_paths(roster, "accuracy_detail", "_post_first_correct_accuracy_trials.csv")
-  digests <- read_engagement_digests(c(raw, detail))
+  raw_digests <- choice_file_digests(raw)
+  if (anyNA(raw_digests)) {
+    missing <- is.na(raw_digests)
+    stop("Missing engagement trial CSVs:\n", paste(roster$mouse[missing], roster$session[missing],
+      raw[missing], collapse = "\n"), call. = FALSE)
+  }
+  detail_digests <- if (historical) unname(read_engagement_digests(detail))
+                    else choice_file_digests(detail)
+  reason <- rep("", nrow(roster))
+  reason[!roster$session %in% plan$audit$session] <- "no_block_audit"
+  reason[is.na(detail_digests) & reason == ""] <- "missing_accuracy_mapping"
+  if (!historical) {
+    for (i in which(reason == "")) {
+      header <- names(utils::read.csv(raw[i], nrows = 0L, check.names = FALSE))
+      if (!all(c("start_time", "choice_time") %in% header)) reason[i] <- "missing_timing_columns"
+      mapping <- names(utils::read.csv(detail[i], nrows = 0L, check.names = FALSE))
+      if (reason[i] == "" && !all(c("cur_trial", "trial_cur_block", "block_ix", "correct_side") %in% mapping)) {
+        reason[i] <- "missing_accuracy_mapping_columns"
+      }
+    }
+  }
   label <- plan$labels$label[match(roster$session, plan$labels$session)]
   plan$manifest <- data.frame(roster[c("mouse", "session")], label = label,
-                              raw_path = raw, raw_sha256 = unname(digests[raw]),
-                              mapping_path = detail, mapping_sha256 = unname(digests[detail]))
+                              raw_path = raw, raw_sha256 = raw_digests,
+                              mapping_path = detail, mapping_sha256 = detail_digests, unavailable_reason = reason)
 
   sources <- file.path("src", "Rcode", c("run_context_switch_engagement.R", "run_context_switch_engagement_batch.R",
     "context_switch_engagement.R", "context_switch_engagement_summaries.R", "context_switch_choice_summaries.R",
     "context_switch_paired_inference.R", "run_context_switch_choice_comparison.R", "context_switch_choice_counts.R",
-    tts_cv_source_names()))
+    "tts_session_classification.R", tts_cv_source_names()))
   source_sha256 <- tts_cv_sha256(.engagement_runner_root, sources)
   plan$cache_key <- list(version = "context_switch_engagement_v1", r_version = R.version.string,
                          frozen_sha256 = frozen_sha256, source_sha256 = source_sha256,
-                         scope = plan$scope, rule_id = plan$rule_id, rule_version = plan$rule_version,
+                         scope = plan$scope, rule_id = plan$rule_id, rule_version = plan$rule_version, rule = plan$rule,
                          classification_marker_sha256 = plan$classification_marker_sha256, manifest = plan$manifest)
   # Only trial-reading code and session calculations belong in the session key.
   plan$session_identity <- list(version = "engagement_session_v1", r_version = R.version.string,
@@ -215,7 +240,7 @@ create_engagement_run_directory <- function(output_root) {
 # Returns character relative paths required for a completed run.
 engagement_run_files <- function(source_hashes) {
   c("session_selections.csv", "session_counts.csv", "mouse_differences.csv", "inference.csv", "support.csv",
-    "trial_flags.csv", "session_index.csv", "metadata.rds", "run.log", "SUMMARY.md",
+    "trial_flags.csv", "session_index.csv", "session_status.csv", "tables.rds", "metadata.rds", "run.log", "SUMMARY.md",
     file.path("scripts", names(source_hashes)))
 }
 
@@ -232,8 +257,9 @@ find_engagement_run <- function(plan) {
     if (!is.list(marker) || !identical(marker$cache_key[names(plan$cache_key)], plan$cache_key) ||
         is.null(read_choice_completion(directory, files))) next
     index <- marker$cache_key$session_results
+    scored <- plan$manifest[plan$manifest$unavailable_reason == "", ]
     if (!is.data.frame(index) || !all(c("mouse", "session", "result_path", "result_sha256") %in% names(index)) ||
-        !identical(index$session, plan$manifest$session) || !identical(index$mouse, plan$manifest$mouse)) next
+        !identical(index$session, scored$session) || !identical(index$mouse, scored$mouse)) next
     metadata <- tryCatch(readRDS(file.path(directory, "metadata.rds")), error = function(failure) NULL,
                          warning = function(failure) NULL)
     if (!is.list(metadata) || !identical(metadata$cache_key, marker$cache_key)) next
@@ -249,10 +275,11 @@ verify_engagement_plan <- function(plan) {
   key <- plan$cache_key
   manifest <- plan$manifest
   paths <- c(manifest$raw_path, manifest$mapping_path)
-  current <- unname(read_engagement_digests(paths))
+  current <- choice_file_digests(paths)
   expected <- c(manifest$raw_sha256, manifest$mapping_sha256)
   if (!identical(current, expected)) {
-    stop("Engagement input changed during the run: ", paths[which(current != expected)[1L]], call. = FALSE)
+    changed <- is.na(current) != is.na(expected) | (!is.na(current) & !is.na(expected) & current != expected)
+    stop("Engagement input changed during the run: ", paths[which(changed)[1L]], call. = FALSE)
   }
   if (!identical(tts_cv_sha256(plan$cohort_dir, names(key$frozen_sha256)), key$frozen_sha256) ||
       !identical(tts_cv_sha256(plan$classification_run, "complete.rds")[[1L]], key$classification_marker_sha256) ||
@@ -269,8 +296,15 @@ verify_engagement_plan <- function(plan) {
 publish_engagement_run <- function(directory, plan, results, started, rerun) {
   session_tables <- lapply(results, `[[`, "tables")
   tables <- summarize_engagement_cohort(session_tables, plan$labels)
-  tables$trial_flags <- do.call(rbind, lapply(session_tables, `[[`, "trial_flags"))
-  tables$session_index <- do.call(rbind, lapply(results, `[[`, "index"))
+  tables$trial_flags <- if (length(results)) do.call(rbind, lapply(session_tables, `[[`, "trial_flags")) else
+    empty_engagement_session_tables()$trial_flags
+  tables$session_index <- if (length(results)) do.call(rbind, lapply(results, `[[`, "index")) else
+    data.frame(mouse = character(), session = character(), result_path = character(),
+               result_sha256 = character(), reused = logical())
+  tables$session_status <- plan$manifest[c("mouse", "session", "unavailable_reason")]
+  if (!length(results)) {
+    tables$inference$unavailable_reason <- paste(sort(unique(plan$manifest$unavailable_reason)), collapse = ";")
+  }
   key <- plan$cache_key
   key$session_results <- tables$session_index[c("mouse", "session", "result_path", "result_sha256")]
   source_paths <- names(key$source_sha256)
@@ -283,6 +317,7 @@ publish_engagement_run <- function(directory, plan, results, started, rerun) {
   for (name in names(tables)) {
     utils::write.csv(tables[[name]], file.path(directory, paste0(name, ".csv")), row.names = FALSE, na = "")
   }
+  save_tts_cv_rds(tables, file.path(directory, "tables.rds"))
 
   group <- table(factor(plan$labels$label, levels = choice_labels))
   primary <- tables$inference[tables$inference$endpoint == "overall_median", ]
@@ -306,7 +341,7 @@ publish_engagement_run <- function(directory, plan, results, started, rerun) {
   elapsed <- proc.time()[["elapsed"]] - started
   metadata <- list(generator = "run_context_switch_engagement", version = key$version, r_version = R.version.string,
                    scope = plan$scope, cohort_dir = plan$cohort_dir, classification_run = plan$classification_run,
-                   rule_id = plan$rule_id, rule_version = plan$rule_version,
+                   rule_id = plan$rule_id, rule_version = plan$rule_version, rule = plan$rule,
                    units = list(latency = "seconds", timestamps = "epoch seconds", trial_counts = "trials",
                                 session_counts = "sessions", mouse_counts = "mice"),
                    workers = plan$workers, rerun = rerun, seed = NULL, quantile_type = 7L, signed_rank_zero_tolerance_s = 0,
@@ -324,7 +359,7 @@ publish_engagement_run <- function(directory, plan, results, started, rerun) {
 parse_engagement_cli <- function(arguments, batch) {
   flags <- c("dry_run", "rerun")
   required <- c("cohort_dir", "classification_run", "output_root", if (!batch) "session_id")
-  allowed <- c(required, flags, if (batch) "workers")
+  allowed <- c(required, flags, "rule_id", "rule_version", if (batch) "workers")
   options <- list()
   while (length(arguments)) {
     argument <- arguments[1L]

@@ -7,17 +7,22 @@ heldout_path_hashes <- function(paths) {
 }
 
 # Inputs: completed whole-session comparison directory, full frozen roster,
-# frozen roster SHA-256 and versioned primary rule. Returns the verified
-# full-roster source counts, labels, manifest, mouse estimates and input hashes.
+# frozen roster SHA-256, versioned rule and optional pilot session ID. Returns
+# the verified scoped counts, labels, manifest, mouse estimates and input hashes.
 # Optional resolved detail path columns in the roster override legacy filenames.
-read_heldout_reference <- function(choice_run, roster, roster_sha256, rule) {
+read_heldout_reference <- function(choice_run, roster, roster_sha256, rule, session_id = NULL, resolved_roster = NULL) {
   files <- c("metadata.rds", "choice_counts.rds", "mouse_estimates.rds")
   choice <- read_heldout_reference_marker(choice_run, files, "Whole-session choice reference")
+  id <- if (is.data.frame(rule)) rule$rule_id else rule$id
+  version <- if (is.data.frame(rule)) rule$rule_version else rule$version
   if (!identical(choice$metadata$roster_sha256, roster_sha256) ||
-      !identical(choice$metadata$rule_id, rule$id) || !identical(choice$metadata$rule_version, rule$version)) {
-    stop("Whole-session reference roster digest or primary rule differs from the frozen cohort.", call. = FALSE)
+      !identical(choice$metadata$rule_id, id) || !identical(choice$metadata$rule_version, version)) {
+    stop("Whole-session reference roster digest or rule differs from the request.", call. = FALSE)
   }
-  validate_heldout_reference_scope(choice$metadata$scope, roster, "Whole-session choice reference")
+  owner <- c("mouse", "session")
+  scoped <- if (is.null(session_id)) roster else roster[roster$session == session_id, ]
+  scoped <- resolve_outcome_roster(scoped, resolved_roster)
+  validate_heldout_reference_scope(choice$metadata$scope, roster, "Whole-session choice reference", session_id)
   classification_run <- absolute_tts_cv_path(choice$metadata$classification_run, must_exist = TRUE)
   classification <- read_heldout_reference_marker(classification_run, c("metadata.rds", "labels.rds"), "Classification")
   classification_marker <- file.path(classification_run, "complete.rds")
@@ -25,33 +30,40 @@ read_heldout_reference <- function(choice_run, roster, roster_sha256, rule) {
       !identical(unname(classification$sha256[classification_marker]), choice$metadata$classification_marker_sha256)) {
     stop("Classification roster digest or completion marker differs from the choice reference.", call. = FALSE)
   }
-  if (!identical(classification$metadata$rule_id, rule$id) ||
-      !identical(classification$metadata$rule_version, rule$version)) {
-    stop("Classification metadata differs from the reference primary rule.", call. = FALSE)
+  definition <- outcome_rule_definition(classification$metadata, id, version)
+  if ((is.data.frame(rule) && !identical(as.list(definition), as.list(rule))) ||
+      (is.data.frame(choice$metadata$rule) && !identical(as.list(definition), as.list(choice$metadata$rule)))) {
+    stop("Classifier and whole-session reference rule definitions disagree.", call. = FALSE)
   }
-  validate_heldout_reference_scope(classification$metadata$scope, roster, "Classification")
+  validate_heldout_reference_scope(classification$metadata$scope, roster, "Classification", session_id)
   labels <- readRDS(file.path(classification_run, "labels.rds"))
-  owner <- c("mouse", "session")
+  planned <- heldout_summary_keys(scoped, owner)
   validate_tts_cv_columns(labels, c(owner, "label", "rule_id", "rule_version"), "reference classification labels")
-  labels <- labels[labels$rule_id %in% rule$id & labels$rule_version %in% rule$version, ]
+  labels <- labels[labels$rule_id %in% id & labels$rule_version %in% version, ]
+  label_owners <- heldout_summary_keys(classification$metadata$scope$sessions, owner)
+  if (!setequal(heldout_summary_keys(labels, owner), label_owners) || anyDuplicated(labels[owner])) {
+    stop("Reference rule labels do not agree with classifier scope.", call. = FALSE)
+  }
+  labels <- labels[heldout_summary_keys(labels, owner) %in% planned, ]
   label_keys <- heldout_summary_keys(labels, owner)
-  if (anyDuplicated(label_keys) || !setequal(label_keys, heldout_summary_keys(roster, owner)) ||
+  if (anyDuplicated(label_keys) || !setequal(label_keys, planned) ||
       !all(labels$label %in% c(choice_labels, "unavailable"))) {
-    stop("Reference classification labels must cover the full frozen roster and primary rule.", call. = FALSE)
+    stop("Reference classification labels must cover the scoped roster and selected rule.", call. = FALSE)
   }
 
   collector <- readRDS(file.path(choice_run, "choice_counts.rds"))
   manifest <- collector$manifest
   keys <- c(owner, "outcome")
   validate_tts_cv_columns(manifest, c(keys, "input_csv", "detail_path"), "whole-session choice manifest")
-  expected <- merge(roster[c(owner, "input_csv")], data.frame(outcome = choice_outcomes), by = NULL)
+  manifest <- manifest[heldout_summary_keys(manifest, owner) %in% planned, ]
+  expected <- merge(scoped[c(owner, "input_csv")], data.frame(outcome = choice_outcomes), by = NULL)
   manifest_keys <- heldout_summary_keys(manifest, keys)
   expected_keys <- heldout_summary_keys(expected, keys)
   if (anyDuplicated(manifest_keys) || !setequal(manifest_keys, expected_keys)) {
-    stop("Whole-session choice manifest must cover both outcomes for the full roster.", call. = FALSE)
+    stop("Whole-session choice manifest must cover both outcomes for the scoped roster.", call. = FALSE)
   }
   expected <- expected[match(manifest_keys, expected_keys), ]
-  expected_details <- choice_outcome_paths(expected, roster, "detail")
+  expected_details <- choice_outcome_paths(expected, scoped, "detail")
   if (!identical(manifest$input_csv, expected$input_csv) || !identical(manifest$detail_path, expected_details)) {
     stop("Whole-session trial paths disagree with the frozen session owners and processed paths.", call. = FALSE)
   }
@@ -59,7 +71,8 @@ read_heldout_reference <- function(choice_run, roster, roster_sha256, rule) {
   cells <- c("outcome", "stratum", "position")
   count_keys <- c(owner, cells)
   validate_tts_cv_columns(counts, c(count_keys, "successes", "blocks"), "whole-session choice counts")
-  expected_counts <- merge(roster[owner], heldout_count_grid(), by = NULL)
+  counts <- counts[heldout_summary_keys(counts, owner) %in% planned, ]
+  expected_counts <- merge(scoped[owner], heldout_count_grid(), by = NULL)
   observed_keys <- heldout_summary_keys(counts, count_keys)
   if (anyDuplicated(observed_keys) ||
       !setequal(observed_keys, heldout_summary_keys(expected_counts, count_keys))) {
@@ -67,7 +80,7 @@ read_heldout_reference <- function(choice_run, roster, roster_sha256, rule) {
   }
   list(counts = counts, labels = labels, manifest = manifest, classification_run = classification_run,
        mouse_estimates = readRDS(file.path(choice_run, "mouse_estimates.rds")),
-       sha256 = c(choice$sha256, classification$sha256))
+       sha256 = c(choice$sha256, classification$sha256), rule = definition)
 }
 
 # Inputs: completed source directory, required relative paths and source label.
@@ -84,16 +97,18 @@ read_heldout_reference_marker <- function(directory, files, label) {
   list(metadata = metadata, sha256 = stats::setNames(sha256, file.path(directory, names(sha256))))
 }
 
-# Inputs: a published scope list, full frozen roster and source label string.
-# Returns NULL or rejects a cohort membership or owner mismatch.
-validate_heldout_reference_scope <- function(scope, roster, label) {
+# Inputs: published scope list, full roster, source label and optional pilot ID.
+# Returns NULL or rejects a membership or owner mismatch.
+validate_heldout_reference_scope <- function(scope, roster, label, session_id = NULL) {
   keys <- c("mouse", "session")
-  if (!identical(scope$type, "cohort") || !is.data.frame(scope$sessions) || !all(keys %in% names(scope$sessions))) {
-    stop(label, " requires a complete cohort scope.", call. = FALSE)
+  if (length(scope$type) != 1L || !scope$type %in% c("cohort", if (!is.null(session_id)) "session") ||
+      !is.data.frame(scope$sessions) || !all(keys %in% names(scope$sessions))) {
+    stop(label, " requires the selected cohort or matching pilot scope.", call. = FALSE)
   }
+  if (scope$type == "session") roster <- roster[roster$session == session_id, ]
   observed <- heldout_summary_keys(scope$sessions, keys)
   if (anyDuplicated(observed) || !setequal(observed, heldout_summary_keys(roster, keys))) {
-    stop(label, " scope and owners differ from the full frozen roster.", call. = FALSE)
+    stop(label, " scope and owners differ from the expected frozen roster.", call. = FALSE)
   }
   invisible(NULL)
 }
@@ -102,9 +117,11 @@ validate_heldout_reference_scope <- function(scope, roster, label) {
 # flag. Returns archived count/label rows, scoped summaries and ten legacy
 # inference rows. Probabilities are proportions and differences are pp.
 summarize_heldout_reference <- function(source, roster, rule, verify_whole) {
+  id <- if (is.data.frame(rule)) rule$rule_id else rule$id
+  version <- if (is.data.frame(rule)) rule$rule_version else rule$version
   counts <- source$counts[source$counts$session %in% roster$session, ]
   labels <- source$labels[source$labels$session %in% roster$session, ]
-  summary <- summarize_context_switch_choices(counts, labels, roster, rule$id, rule$version)
+  summary <- summarize_context_switch_choices(counts, labels, roster, id, version)
   if (verify_whole) {
     fields <- c("mouse", "label", "outcome", "stratum", "position", "measure", "rule_id", "rule_version")
     prior <- source$mouse_estimates
@@ -123,10 +140,10 @@ summarize_heldout_reference <- function(source, roster, rule, verify_whole) {
   paired$contrast <- paste0(rep("choice_", nrow(paired)), paired$position, recycle0 = TRUE)
   average <- complete_choice_averages(paired, c("mouse", "outcome"), "difference_pp")
   paired <- rbind(paired, average[names(paired)])
-  paired$rule_id <- rep(rule$id, nrow(paired))
-  paired$rule_version <- rep(rule$version, nrow(paired))
+  paired$rule_id <- rep(id, nrow(paired))
+  paired$rule_version <- rep(version, nrow(paired))
   c(list(counts = counts, labels = labels), summary,
-    list(inference = infer_choice_differences(paired, rule$id, rule$version), mouse_differences = paired))
+    list(inference = infer_choice_differences(paired, id, version), mouse_differences = paired))
 }
 
 # Inputs: one absolute trial CSV path and its one-row roster owner. Reads the
@@ -234,7 +251,8 @@ find_heldout_review <- function(plan) {
     index <- marker$cache_key$session_index
     if (!is.data.frame(index) || !all(c("mouse", "session", "result_path", "result_sha256") %in% names(index))) next
     current <- tryCatch(unname(heldout_path_hashes(index$result_path)), error = function(failure) NULL)
-    if (identical(index[c("mouse", "session")], plan$scope$sessions) &&
+    owners <- plan$session_status[plan$session_status$status == "produced", ]
+    if (identical(index$mouse, owners$mouse) && identical(index$session, owners$session) &&
         identical(index$result_sha256, current)) return(directory)
   }
   NULL
@@ -243,7 +261,7 @@ find_heldout_review <- function(plan) {
 # Input: named hashes of repository-relative script paths. Returns the exact
 # required relative paths in a completed review's output hash manifest.
 heldout_review_paths <- function(source_hashes) {
-  review <- c("session_index", "detail_sources", "split_support", "split_labels", "split_inference",
+  review <- c("session_index", "session_status", "detail_sources", "split_support", "split_labels", "split_inference",
               "split_mouse_differences", "split_cohort_estimates", "reference_inference", "reference_labels",
               "reference_cohort_estimates")
   c("tables.rds", "metadata.rds", "run.log", "SUMMARY.md", paste0(review, ".csv"),
@@ -258,7 +276,8 @@ publish_heldout_review <- function(directory, plan, tables, started) {
   metadata <- list(generator = "run_context_switch_heldout", version = key$fit$version, r_version = key$fit$r_version,
                    glmnet_version = key$fit$glmnet_version, scope = plan$scope, cohort_dir = plan$cohort_dir,
                    choice_run = plan$choice_run, classification_run = plan$classification_run,
-                   rule_id = plan$rule$id, rule_version = plan$rule$version, rule = plan$rule,
+                   rule_id = plan$rule$rule_id, rule_version = plan$rule$rule_version, rule = plan$rule,
+                   historical = plan$historical,
                    roster_sha256 = key$fit$frozen_sha256[["session_paths.csv"]],
                    frozen_sha256 = key$fit$frozen_sha256, input_sha256 = plan$input_sha256,
                    fit_settings = plan$fit_settings, seeds = key$seeds, workers = plan$workers,
@@ -266,7 +285,8 @@ publish_heldout_review <- function(directory, plan, tables, started) {
                    inference_methods = choice_inference_methods(), family_size = 5L,
                    signed_rank_zero_tolerance_pp = 1e-12, sign_tie_tolerance_pp = 1e-12,
                    elapsed_seconds = elapsed, cache_key = key)
-  review <- list(session_index = tables$session_index, detail_sources = plan$detail_manifest,
+  review <- list(session_index = tables$session_index, session_status = tables$session_status,
+                 detail_sources = plan$detail_manifest,
                  split_support = plan$split_support, split_labels = tables$split_labels,
                  split_inference = tables$split$inference, split_mouse_differences = tables$split$mouse_differences,
                  split_cohort_estimates = tables$split$cohort_estimates,
@@ -317,13 +337,13 @@ write_heldout_summary <- function(directory, plan, tables) {
   support <- lapply(choice_outcomes, function(outcome) {
     blocks <- choice4$blocks[choice4$outcome == outcome]
     name <- if (outcome == "switch_persistence") "Previous-side choice probability" else "Correct choice probability"
-    sprintf("- %s had no contributing blocks at choice 4 in %d of %d held-out session folds.",
-            name, sum(blocks == 0L), length(blocks))
+    sprintf("- %s had no contributing blocks at choice 4 in %d of %d verified held-out session folds. %d had unknown counts.",
+            name, sum(blocks == 0L, na.rm = TRUE), sum(!is.na(blocks)), sum(is.na(blocks)))
   })
   lines <- c("# Held-out context-switch comparison", "",
     "Use the additive lambda.min criterion fitted on shared blocks to compare choice probabilities on held-out blocks.",
-    sprintf("Analyzed %d sessions from %d mice with the fitted primary rule version %s.",
-            nrow(plan$roster), length(unique(plan$roster$mouse)), plan$rule$version),
+    sprintf("Reviewed %d sessions from %d mice with rule %s version %s.",
+            nrow(plan$roster), length(unique(plan$roster$mouse)), plan$rule$rule_id, plan$rule$rule_version),
     "The five-fold design is primary. The ten-fold and chronological designs check sensitivity.",
     "Shared and held-out differences can reflect event overlap, changing support and time within session.",
     if (identical(plan$scope$type, "session")) {

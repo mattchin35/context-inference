@@ -14,18 +14,22 @@ if (is.null(.choice_runner_file)) {
 .choice_runner_root <- dirname(dirname(.choice_runner_directory))
 source(file.path(.choice_runner_directory, "context_switch_choice_counts.R"), local = TRUE)
 source(file.path(.choice_runner_directory, "context_switch_choice_summaries.R"), local = TRUE)
+source(file.path(.choice_runner_directory, "tts_session_classification.R"), local = TRUE)
 rm(.choice_runner_file, .choice_runner_frame)
 
 # Inputs: completed classification directory, pinned roster CSV, output root;
-# optional full session ID, rule ID, positive worker count and logical flags.
+# optional full session ID, exact rule ID/version, positive worker count,
+# logical flags and verified owner paths keyed by mouse and session.
 # Returns an absolute completed run directory, or a read-only plan on dry run.
 run_context_switch_choice_comparison <- function(classification_run, roster_path, output_root,
                                                  session_id = NULL, rule_id = "fitted_primary",
-                                                 workers = NULL, dry_run = FALSE, rerun = FALSE) {
+                                                 workers = NULL, dry_run = FALSE, rerun = FALSE,
+                                                 rule_version = "1", resolved_roster = NULL) {
   for (flag in list(dry_run, rerun)) {
     if (!is.logical(flag) || length(flag) != 1L || is.na(flag)) stop("dry_run and rerun must be logical scalars.")
   }
-  plan <- plan_choice_comparison(classification_run, roster_path, output_root, session_id, rule_id, workers)
+  plan <- plan_choice_comparison(classification_run, roster_path, output_root, session_id, rule_id, workers,
+                                 rule_version, resolved_roster)
   if (dry_run) return(plan)
   started <- proc.time()[["elapsed"]]
   directories <- if (dir.exists(plan$output_root)) rev(sort(list.dirs(plan$output_root, full.names = TRUE, recursive = FALSE))) else character()
@@ -34,11 +38,11 @@ run_context_switch_choice_comparison <- function(classification_run, roster_path
   key <- list(version = "context_switch_choice_comparison_v2", r_version = R.version.string,
               classification_run = plan$classification_run,
               classification_marker_sha256 = plan$classification_marker_sha256, roster_path = plan$roster_path,
-              scope = plan$scope, rule_id = plan$rule_id, rule_version = plan$rule_version,
+              scope = plan$scope, rule_id = plan$rule_id, rule_version = plan$rule_version, rule = plan$rule,
               counts_identity = collected$identity, source_manifest = collected$manifest,
               source_sha256 = tts_cv_sha256(.choice_runner_root, choice_comparison_sources()))
   if (!rerun) {
-    required <- c("metadata.rds", "mouse_estimates.rds", if (plan$rule_id == "fitted_primary") "inference.csv")
+    required <- c("metadata.rds", "mouse_estimates.rds", "inference.csv", "inference_tables.rds")
     for (directory in directories) {
       marker <- read_choice_completion(directory, required)
       if (!is.null(marker) && identical(marker$cache_key, key) &&
@@ -68,15 +72,15 @@ read_choice_completion <- function(directory, required) {
 
 # Inputs: same paths and scope as the runner. Validates classification bytes,
 # pinned roster and exact scoped rule membership. Returns an in-memory plan.
-plan_choice_comparison <- function(classification_run, roster_path, output_root, session_id, rule_id, workers) {
+plan_choice_comparison <- function(classification_run, roster_path, output_root, session_id, rule_id, workers,
+                                   rule_version = "1", resolved_roster = NULL) {
   classification_run <- absolute_tts_cv_path(classification_run, must_exist = TRUE)
   roster_path <- absolute_tts_cv_path(roster_path, must_exist = TRUE)
-  validate_tts_cv_ids(rule_id, "choice rule_id")
-  if (length(rule_id) != 1L) stop("Specify one choice rule_id.")
   marker_sha <- tts_cv_sha256(classification_run, "complete.rds")[[1L]]
   marker <- read_choice_completion(classification_run, c("metadata.rds", "labels.rds"))
   if (is.null(marker)) stop("Classification run is incomplete or its labels have changed.")
   classification <- readRDS(file.path(classification_run, "metadata.rds"))
+  rule <- outcome_rule_definition(classification, rule_id, rule_version)
   roster_sha <- tts_cv_sha256(dirname(roster_path), basename(roster_path))[[1L]]
   if (!identical(classification$cache_key, marker$cache_key)) stop("Classification metadata and completion marker disagree.")
   if (!identical(unname(classification$roster_sha256), roster_sha)) stop("Pinned roster digest disagrees with classification.")
@@ -87,6 +91,7 @@ plan_choice_comparison <- function(classification_run, roster_path, output_root,
     if (length(session_id) != 1L || sum(roster$session == session_id) != 1L) stop("Choose one full session ID in the pinned roster.")
     roster <- roster[roster$session == session_id, , drop = FALSE]
   }
+  roster <- resolve_outcome_roster(roster, resolved_roster)
   scope <- list(type = if (is.null(session_id)) "cohort" else "session", sessions = roster[c("mouse", "session")])
   if (!is.data.frame(classification$scope$sessions) ||
       nrow(merge(scope$sessions, classification$scope$sessions, by = c("mouse", "session"))) != nrow(roster)) {
@@ -94,14 +99,12 @@ plan_choice_comparison <- function(classification_run, roster_path, output_root,
   }
   labels <- readRDS(file.path(classification_run, "labels.rds"))
   validate_tts_cv_columns(labels, c("mouse", "session", "rule_id", "rule_version", "label"), "classification labels")
-  labels <- merge(scope$sessions, labels[which(labels$rule_id == rule_id), ], by = c("mouse", "session"))
+  labels <- merge(scope$sessions, labels[which(labels$rule_id == rule_id &
+                         as.character(labels$rule_version) == rule_version), ], by = c("mouse", "session"))
   if (nrow(labels) != nrow(roster) || anyDuplicated(labels[c("mouse", "session")]) ||
       anyNA(labels$label) || any(!labels$label %in% c(choice_labels, "unavailable"))) {
     stop("Exactly one valid rule label is required per scoped session.")
   }
-  version <- unique(as.character(labels$rule_version))
-  validate_tts_cv_ids(version, "choice rule version")
-  if (length(version) != 1L) stop("The scoped labels must have one rule version.")
   labels$rule_version <- as.character(labels$rule_version)
   if (is.null(workers)) {
     workers <- parallel::detectCores()
@@ -117,8 +120,30 @@ plan_choice_comparison <- function(classification_run, roster_path, output_root,
   }
   list(classification_run = classification_run, classification_marker_sha256 = marker_sha,
        roster = roster, roster_path = roster_path, roster_sha256 = roster_sha, scope = scope,
-       rule_id = rule_id, rule_version = version, labels = labels,
+       rule_id = rule_id, rule_version = rule_version, rule = rule, labels = labels,
        workers = min(workers, nrow(roster)), output_root = absolute_tts_cv_path(output_root))
+}
+
+# Inputs: verified classifier metadata and exact character ID/version.
+# Returns one canonical rule row. Archived classifiers used the built-in rules.
+outcome_rule_definition <- function(metadata, rule_id, rule_version) {
+  rules <- metadata$rules
+  if (is.null(rules)) rules <- tts_expanded_session_rules()
+  select_tts_rule(rules, rule_id, rule_version)
+}
+
+# Inputs: scoped frozen owner rows and optional verified resolved owner rows.
+# Returns the frozen rows in the same order with resolved columns overlaid.
+resolve_outcome_roster <- function(frozen, resolved) {
+  if (is.null(resolved)) return(frozen)
+  validate_tts_cv_roster(resolved)
+  keys <- c("mouse", "session")
+  owner <- function(rows) do.call(paste, c(rows[keys], sep = "\r"))
+  index <- match(owner(frozen), owner(resolved))
+  if (anyNA(index)) stop("Resolved roster does not cover the scoped mouse and session owners.", call. = FALSE)
+  columns <- setdiff(names(resolved), keys)
+  frozen[columns] <- resolved[index, columns, drop = FALSE]
+  frozen
 }
 
 # Input: prior directories newest first and in-memory plan. Returns a validated
@@ -139,7 +164,8 @@ find_choice_count_cache <- function(directories, plan) {
 choice_comparison_sources <- function() {
   plotting <- "src/Rcode/plot_context_switch_choice_comparison.R"
   c(file.path("src/Rcode", c("run_context_switch_choice_comparison.R", "context_switch_choice_counts.R",
-      "context_switch_choice_summaries.R", "context_switch_paired_inference.R", tts_cv_source_names())),
+      "context_switch_choice_summaries.R", "context_switch_paired_inference.R", "tts_session_classification.R",
+      tts_cv_source_names())),
     if (file.exists(file.path(.choice_runner_root, plotting))) plotting,
     file.path("src/behavior_analysis", c("verify_context_switch_choice_counts.py", "switch_persistence.py", "project_utils.py")),
     "pyproject.toml", "uv.lock")
@@ -178,7 +204,8 @@ publish_choice_comparison <- function(directory, plan, key, collected, started) 
   saveRDS(collected, file.path(directory, "choice_counts.rds"))
   estimates_path <- file.path(directory, "mouse_estimates.rds")
   save_choice_mouse_estimates(summaries$mouse_estimates, estimates_path)
-  inference <- if (plan$rule_id == "fitted_primary") infer_context_switch_choices(estimates_path, plan$rule_id, plan$rule_version)
+  inference <- infer_context_switch_choices(estimates_path, plan$rule_id, plan$rule_version)
+  save_tts_cv_rds(inference, file.path(directory, "inference_tables.rds"))
   tables <- c(list(choice_counts = collected$counts, choice_sources = collected$manifest, labels = plan$labels), summaries, inference)
   csv_paths <- paste0(names(tables), ".csv")
   for (index in seq_along(tables)) utils::write.csv(tables[[index]], file.path(directory, csv_paths[index]), row.names = FALSE, na = "")
@@ -186,7 +213,7 @@ publish_choice_comparison <- function(directory, plan, key, collected, started) 
   membership <- table(factor(plan$labels$label, levels = c(choice_labels, "unavailable")))
   membership_by_mouse <- as.data.frame.matrix(table(plan$labels$mouse, factor(plan$labels$label, levels = names(membership))))
   metadata <- list(generator = "run_context_switch_choice_comparison", version = key$version,
-    r_version = key$r_version, rule_id = plan$rule_id, rule_version = plan$rule_version,
+    r_version = key$r_version, rule_id = plan$rule_id, rule_version = plan$rule_version, rule = plan$rule,
     rule_definition = if (plan$rule_id == "fitted_primary" && plan$rule_version == "1")
       "Additive M3 at lambda.min. Criterion met requires |B| < 0.5, A <= 4, and residual IQR <= 3.",
     classification_run = plan$classification_run, classification_marker_sha256 = plan$classification_marker_sha256,
@@ -214,7 +241,8 @@ publish_choice_comparison <- function(directory, plan, key, collected, started) 
     if (!is.null(inference)) describe_choice_inference(inference$inference),
     "", "## Sessions", "", paste0("- ", plan$scope$sessions$session), "", "## Scripts", "", paste0("- ", scripts))
   writeLines(summary, file.path(directory, "SUMMARY.md"))
-  output_files <- c("choice_counts.rds", "mouse_estimates.rds", "metadata.rds", "run.log", "SUMMARY.md", csv_paths, scripts)
+  output_files <- c("choice_counts.rds", "mouse_estimates.rds", "inference_tables.rds", "metadata.rds",
+                    "run.log", "SUMMARY.md", csv_paths, scripts)
   save_tts_cv_rds(list(cache_key = key, output_sha256 = tts_cv_sha256(directory, output_files)), file.path(directory, "complete.rds"))
 }
 
@@ -264,10 +292,10 @@ describe_choice_inference <- function(inference) {
 }
 
 # Input: commandArgs via --classification-run, --roster and --output-root;
-# optional --session-id, --rule-id, --workers, --dry-run, --rerun. Prints output.
+# optional --session-id, --rule-id, --rule-version, --workers and logical flags. Prints output.
 main_context_switch_choice_comparison <- function(arguments = commandArgs(trailingOnly = TRUE)) {
   names <- c("--classification-run" = "classification_run", "--roster" = "roster_path", "--output-root" = "output_root",
-             "--session-id" = "session_id", "--rule-id" = "rule_id", "--workers" = "workers",
+             "--session-id" = "session_id", "--rule-id" = "rule_id", "--rule-version" = "rule_version", "--workers" = "workers",
              "--dry-run" = "dry_run", "--rerun" = "rerun")
   options <- list()
   while (length(arguments)) {

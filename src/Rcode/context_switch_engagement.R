@@ -95,6 +95,16 @@ summarize_engagement_session <- function(trials) {
   list(session_selections = selection_table, session_counts = counts, trial_flags = flags)
 }
 
+# Input: none. Returns zero measured rows in each canonical engagement table.
+# Timing columns retain seconds, and integer counts remain undefined by absence.
+empty_engagement_session_tables <- function() {
+  trials <- data.frame(mouse = character(), session = character(), cur_trial = integer(),
+    block_ix = integer(), action = character(), state = character(), correct_side = character(),
+    correct = integer(), reward = integer(), experimenter_reward_given = integer(),
+    start_time = numeric(), choice_time = numeric())
+  lapply(summarize_engagement_session(trials), utils::head, 0L)
+}
+
 # Args: unitless action codes or state labels (one value per attempt) and a
 # logical scalar indicating state labels may be used. Returns left/right/NA.
 engagement_side <- function(values, state) {

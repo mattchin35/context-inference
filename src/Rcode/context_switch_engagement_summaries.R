@@ -17,7 +17,7 @@ source(file.path(dirname(normalizePath(.engagement_summary_file, mustWork = TRUE
                  "context_switch_choice_summaries.R"), local = TRUE)
 rm(.engagement_summary_file, .engagement_summary_frame)
 
-# Args: nonempty list of summarize_engagement_session() results (one per
+# Args: list of summarize_engagement_session() results (one per measured
 # mouse/session) and verified labels with character mouse, session and label
 # columns. Latencies and their differences are in seconds; counts are unitless.
 # Returns five data.frames: labeled session_selections and session_counts,
@@ -25,13 +25,19 @@ rm(.engagement_summary_file, .engagement_summary_frame)
 # endpoint), and support (descriptive and endpoint-specific group counts).
 summarize_engagement_cohort <- function(session_results, labels) {
   keys <- c("mouse", "session")
-  counts <- do.call(rbind, lapply(session_results, `[[`, "session_counts"))
-  selections <- do.call(rbind, lapply(session_results, `[[`, "session_selections"))
-  if (is.null(counts) || !nrow(counts) || anyNA(counts[keys]) || anyDuplicated(counts[keys])) {
+  if (length(session_results)) {
+    counts <- do.call(rbind, lapply(session_results, `[[`, "session_counts"))
+    selections <- do.call(rbind, lapply(session_results, `[[`, "session_selections"))
+  } else {
+    empty <- empty_engagement_session_tables()
+    counts <- empty$session_counts
+    selections <- empty$session_selections
+  }
+  if (anyNA(counts[keys]) || anyDuplicated(counts[keys])) {
     stop("Expected one engagement counts row per scoped session.", call. = FALSE)
   }
   counts <- merge(counts, labels[c(keys, "label")], by = keys, all.x = TRUE, sort = FALSE)
-  if (anyDuplicated(counts[keys]) || any(!counts$label %in% choice_labels)) {
+  if (anyDuplicated(counts[keys]) || any(!counts$label %in% c(choice_labels, "unavailable"))) {
     stop("Expected one verified criterion label per scoped engagement session.", call. = FALSE)
   }
   selections <- merge(selections, counts[c(keys, "label")], by = keys, all.x = TRUE, sort = FALSE)
@@ -54,7 +60,7 @@ summarize_engagement_cohort <- function(session_results, labels) {
   )
   endpoint_values <- do.call(rbind, lapply(names(endpoints), function(endpoint) {
     rows <- endpoints[[endpoint]]
-    data.frame(rows[c(keys, "label", "value_s")], endpoint = endpoint)
+    data.frame(rows[c(keys, "label", "value_s")], endpoint = rep(endpoint, nrow(rows)))
   }))
   mouse_differences <- engagement_mouse_differences(endpoint_values)
   inference <- engagement_cohort_inference(mouse_differences, names(endpoints))
@@ -68,6 +74,9 @@ summarize_engagement_cohort <- function(session_results, labels) {
 # in seconds, and counts of contributing sessions per group.
 engagement_mouse_differences <- function(values) {
   keys <- c("mouse", "endpoint")
+  values <- values[values$label %in% choice_labels, ]
+  if (!nrow(values)) return(data.frame(mouse = character(), endpoint = character(), mean_met_s = numeric(),
+    mean_unmet_s = numeric(), n_met = integer(), n_unmet = integer(), difference_s = numeric()))
   moments <- choice_group_moments(values, c(keys, "label"), values$value_s)
   met <- moments[moments$label == "criterion-met", c(keys, "mean", "n"), drop = FALSE]
   unmet <- moments[moments$label == "criterion-unmet", c(keys, "mean", "n"), drop = FALSE]

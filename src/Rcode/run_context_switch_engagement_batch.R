@@ -15,11 +15,13 @@ source(file.path(dirname(normalizePath(.engagement_batch_file, mustWork = TRUE))
 rm(.engagement_batch_file, .engagement_batch_frame)
 
 # Args: frozen cohort, verified classification and output-root paths; workers
-# positive integer or NULL, and logical dry_run and rerun flags. Returns the
-# read-only plan or absolute completed run directory. Parallelism is by session.
+# positive integer or NULL, logical flags, exact rule keys and optional resolved
+# owner paths. Returns a read-only plan or completed path. Parallelism is by session.
 run_context_switch_engagement_batch <- function(cohort_dir, classification_run, output_root, workers = NULL,
-                                                dry_run = FALSE, rerun = FALSE) {
-  run_engagement_request(cohort_dir, classification_run, output_root, session_id = NULL, workers, dry_run, rerun)
+                                                dry_run = FALSE, rerun = FALSE, rule_id = "fitted_primary",
+                                                rule_version = "1", resolved_roster = NULL) {
+  run_engagement_request(cohort_dir, classification_run, output_root, session_id = NULL, workers, dry_run, rerun,
+                         rule_id, rule_version, resolved_roster)
 }
 
 if (sys.nframe() == 0L) {

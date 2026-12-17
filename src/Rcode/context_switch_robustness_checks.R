@@ -111,11 +111,10 @@ match_robustness_groups <- function(left, right, design, cell, folds, minimum) {
                           folds$outcome == cell$outcome & folds$contrast == cell$contrast, ]
       first <- selected[selected$portion == "shared", ]
       second <- selected[selected$portion == "heldout", ]
-      overlap <- sort(intersect(first$fold, second$fold))
-      if (length(overlap) < minimum[[design]]) return(NULL)
-      data.frame(mouse = mouse, left = mean(first$difference_pp[match(overlap, first$fold)]),
-                 right = mean(second$difference_pp[match(overlap, second$fold)]),
-                 fold_ids = paste(overlap, collapse = ";"))
+      overlap <- intersect_context_switch_folds(first, second, minimum[[design]])
+      if (!overlap$supported) return(NULL)
+      data.frame(mouse = mouse, left = overlap$first, right = overlap$second,
+                 fold_ids = paste(overlap$fold_ids, collapse = ";"))
     })
     effects <- do.call(rbind, c(list(effects[FALSE, ]), effect_rows))
     result$reason <- "insufficient_overlapping_folds"
@@ -132,6 +131,18 @@ match_robustness_groups <- function(left, right, design, cell, folds, minimum) {
     if (shared_design) result$matched_folds <- paste(paste0(effects$mouse, "=", effects$fold_ids), collapse = " | ")
   }
   result
+}
+
+# Inputs: two distinct sets of finite per-fold mouse effects in percentage
+# points, with unique integer fold IDs and the positive design minimum.
+# Returns the common IDs and both mouse means when the overlap is sufficient.
+intersect_context_switch_folds <- function(first, second, minimum) {
+  if (anyDuplicated(first$fold) || anyDuplicated(second$fold)) stop("Duplicate paired mouse and fold.")
+  common <- sort(intersect(first$fold, second$fold))
+  supported <- length(common) >= minimum
+  list(fold_ids = common, supported = supported,
+       first = if (supported) mean(first$difference_pp[match(common, first$fold)]) else NA_real_,
+       second = if (supported) mean(second$difference_pp[match(common, second$fold)]) else NA_real_)
 }
 
 # Inputs: whole-session and held-out mouse differences. Returns normalized
@@ -174,9 +185,13 @@ summarize_robustness_support <- function(mouse_fold_means) {
     rows <- mouse_fold_means[indices, ]
     supported <- rows[is.finite(rows$mean), ]
     session_ids <- combine_choice_session_ids(supported$session_ids)
+    unavailable_ids <- if (is.null(rows$unavailable_session_ids)) "" else
+      combine_choice_session_ids(rows$unavailable_session_ids)
     sessions <- length(strsplit(session_ids, ";", fixed = TRUE)[[1L]])
     folds <- sort(unique(supported$fold[!is.na(supported$fold)]))
     total <- data.frame(n_sessions = sessions, session_ids = session_ids,
+                        unavailable_session_ids = unavailable_ids,
+                        n_unavailable_sessions = length(strsplit(unavailable_ids, ";", fixed = TRUE)[[1L]]),
                         n_session_fold_appearances = sum(supported$n_sessions[!is.na(supported$fold)]),
                         n_supported_folds = length(folds), fold_ids = paste(folds, collapse = ";"),
                         blocks = sum(supported$blocks, na.rm = TRUE),
@@ -193,6 +208,13 @@ summarize_robustness_support <- function(mouse_fold_means) {
 # and assigned whole-session labels. Returns one row per excluded block/reason
 # and aggregate counts/denominators by mouse/group and optional choice position.
 audit_robustness_blocks <- function(block_evidence, whole_labels) {
+  if (is.null(block_evidence)) return(list(
+    block_reasons = data.frame(mouse = character(), session = character(), block_ix = numeric(), row_id = character(),
+      label = character(), is_first_block = logical(), is_last_block = logical(), outcome = character(),
+      reason = character(), position = integer()),
+    summary = data.frame(mouse = character(), label = character(), outcome = character(), reason = character(),
+      position = integer(), n_blocks = integer(), n_total = integer(), n_unverified_blocks = integer(),
+      n_final_blocks = integer(), n_nonfinal_blocks = integer())))
   id <- c("mouse", "session", "block_ix", "row_id")
   boundary <- c("is_first_block", "is_last_block")
   fields <- c(id, boundary, "in_frozen_audit", "exclusion_reason", "context_changed", "persistence_included",
@@ -202,8 +224,7 @@ audit_robustness_blocks <- function(block_evidence, whole_labels) {
   blocks <- unique(block_evidence[block_evidence$in_frozen_audit, fields])
   owners <- match(heldout_summary_keys(blocks, id[1:2]), heldout_summary_keys(whole_labels, id[1:2]))
   if (anyNA(owners) || anyDuplicated(whole_labels[id[1:2]]) || anyDuplicated(blocks[id[1:3]]) ||
-      anyNA(blocks[boundary]) || anyNA(blocks$context_changed) || anyNA(blocks$accuracy_included) ||
-      anyNA(blocks$persistence_included[blocks$context_changed])) {
+      anyNA(blocks[boundary])) {
     stop("Saved block evidence has conflicting keys, owners or outcome flags.", call. = FALSE)
   }
   blocks$label <- whole_labels$label[owners]
@@ -216,7 +237,7 @@ audit_robustness_blocks <- function(block_evidence, whole_labels) {
   opening <- make_robustness_block_reason(blocks[blocks$is_first_block, block_keys], "tts", "first_block")
   persistence <- blocks[blocks$context_changed & !is.na(blocks$persistence_included) & !blocks$persistence_included, ]
   p <- make_robustness_block_reason(persistence[block_keys], "switch_persistence", persistence$persistence_exclusion_reason)
-  unanchored <- blocks[!blocks$accuracy_included, ]
+  unanchored <- blocks[which(!blocks$accuracy_included), ]
   a <- make_robustness_block_reason(unanchored[block_keys], "post_first_correct_accuracy",
                                      unanchored$accuracy_exclusion_reason)
   followup <- lapply(1:4, function(position) {
@@ -254,10 +275,15 @@ summarize_robustness_block_reasons <- function(blocks, events) {
       cell <- plans[position, ]
       matching <- cases$outcome == cell$outcome & cases$reason == cell$reason
       matching <- matching & if (is.na(cell$position)) is.na(cases$position) else cases$position %in% cell$position
-      denominator <- if (cell$outcome == "switch_persistence") sum(relevant$context_changed) else if (
+      unknown <- if (cell$outcome == "switch_persistence") {
+        is.na(relevant$context_changed) | (relevant$context_changed & is.na(relevant$persistence_included))
+      } else if (cell$outcome == "post_first_correct_accuracy") is.na(relevant$accuracy_included)
+      else rep(FALSE, nrow(relevant))
+      denominator <- if (cell$outcome == "switch_persistence") sum(relevant$context_changed[!unknown]) else if (
         cell$reason == "ended_before_choice"
-      ) sum(relevant$accuracy_included) else nrow(relevant)
+      ) sum(relevant$accuracy_included[!unknown]) else sum(!unknown)
       data.frame(group, cell, n_blocks = sum(matching), n_total = denominator,
+                 n_unverified_blocks = sum(unknown),
                  n_final_blocks = sum(matching & cases$is_last_block),
                  n_nonfinal_blocks = sum(matching & !cases$is_last_block))
     })
@@ -265,10 +291,10 @@ summarize_robustness_block_reasons <- function(blocks, events) {
   do.call(rbind, unlist(rows, recursive = FALSE))
 }
 
-# Inputs: complete saved split and whole-session primary label tables with
-# logical slope/intercept/IQR flags. Returns per-session counts and rates,
-# changed conditions, mouse totals, and separate chronological labels.
-summarize_robustness_label_stability <- function(split_labels, whole_labels) {
+# Inputs: saved split and whole-session label tables with logical component
+# flags and optional rule definition. Returns session/mouse stability, changed
+# conditions and chronological rows.
+summarize_robustness_label_stability <- function(split_labels, whole_labels, rule = NULL) {
   keys <- c("mouse", "session")
   flags <- c("slope_pass", "intercept_pass", "iqr_pass")
   fields <- c(keys, "label", flags)
@@ -306,38 +332,52 @@ summarize_robustness_label_stability <- function(split_labels, whole_labels) {
   for (flag in flags) {
     changed[[sub("_pass$", "_changed", flag)]] <- changed[[flag]] != changed[[paste0("whole_", flag)]]
   }
+  if (!is.null(rule)) {
+    changed$location_field <- rep(rule$location_field, nrow(changed))
+    changed$spread_field <- rep(rule$spread_field, nrow(changed))
+    changed$changed_features <- vapply(seq_len(nrow(changed)), function(index) {
+      fields <- c("B", rule$location_field, rule$spread_field)
+      paste(fields[which(c(changed$slope_changed[index], changed$intercept_changed[index],
+                           changed$iqr_changed[index]))], collapse = ";")
+    }, character(1))
+  }
   chronology <- fits[fits$design == "chronological", ]
   rownames(sessions) <- rownames(by_mouse) <- rownames(changed) <- rownames(chronology) <- NULL
   list(sessions = sessions, by_mouse = by_mouse, changed_conditions = changed, chronological = chronology)
 }
 
-# Inputs: canonical held-out tables.rds list and full session IDs to omit.
+# Inputs: canonical held-out tables.rds list, full session IDs to omit and rule.
 # Returns whole-session and five-fold effects (pp) before and after omission
 # with paired mice, fold and session support. Uses counts and existing labels.
-summarize_robustness_omissions <- function(tables, omit_sessions) {
-  roster <- tables$session_index[c("mouse", "session")]
+summarize_robustness_omissions <- function(tables, omit_sessions, rule = tts_expanded_session_rules()[1L, ]) {
+  roster <- tables$reference$labels[c("mouse", "session")]
   validate_tts_cv_roster(roster)
-  if (!length(omit_sessions) || anyDuplicated(omit_sessions) || !all(omit_sessions %in% roster$session)) {
+  if (anyDuplicated(omit_sessions) || !all(omit_sessions %in% roster$session)) {
     stop("Omissions must specify unique full session IDs in the saved roster.", call. = FALSE)
   }
   kept <- roster[!roster$session %in% omit_sessions, ]
   reference <- tables$reference
   original <- robustness_omission_cells(reference$mouse_differences, reference$session_estimates,
                                        tables$split$mouse_differences)
+  if (!length(omit_sessions)) {
+    original <- original[FALSE, ]
+    omit_sessions <- character()
+  }
   split <- tables$split$mouse_differences
-  if (nrow(kept)) {
+  if (length(omit_sessions) && nrow(kept)) {
     whole <- summarize_context_switch_choices(reference$counts[reference$counts$session %in% kept$session, ],
-                                              reference$labels[reference$labels$session %in% kept$session, ], kept)
+      reference$labels[reference$labels$session %in% kept$session, ], kept, rule$rule_id, rule$rule_version)
     whole_effects <- descriptive_whole_choice_contrasts(whole$paired_mouse_estimates)
     count_rows <- tables$choice_counts$design == "five_fold" & tables$choice_counts$session %in% kept$session
     fit_rows <- tables$split_labels$design == "five_fold" & tables$split_labels$session %in% kept$session
     split <- summarize_heldout_choices(tables$choice_counts[count_rows, ], tables$split_labels[fit_rows, ],
-                                      kept, infer = FALSE, designs = "five_fold")$mouse_differences
+                                      kept, infer = FALSE, designs = "five_fold", rule = rule)$mouse_differences
     omitted <- robustness_omission_cells(whole_effects, whole$session_estimates, split)
   } else {
     omitted <- robustness_omission_cells(reference$mouse_differences[FALSE, ], reference$session_estimates[FALSE, ],
                                          split[FALSE, ])
   }
+  if (!length(omit_sessions)) omitted <- omitted[FALSE, ]
   keys <- c("comparison", "outcome", "contrast")
   result <- merge(original, omitted, by = keys, suffixes = c("_original", "_omitted"), sort = FALSE)
   names(result)[match(c("mean_pp_original", "mean_pp_omitted"), names(result))] <- c("original_mean_pp", "omitted_mean_pp")
