@@ -38,7 +38,7 @@ create_context_switch_report_fixture <- function(root = ".cache/context_switch_r
   model_scores <- data.frame(model_id = paste0("M", 1:7), rmse_equal_session = c(4.8, 4.6, 4.207, 4.7, 4.773, 4.9, 5),
     rmse_pooled_blocks = c(4.8, 4.6, 4.2, 4.7, 4.77, 4.9, 5), rmse_equal_mouse = c(4.8, 4.6, 4.2, 4.7, 4.77, 4.9, 5),
     status = "complete", n_expected = 100L, n_scored = 100L)
-  report_fixture_write_csv(file.path(dirname(cv), "model_scores.csv"), model_scores)
+  report_fixture_write_csv(file.path(dirname(dirname(cv)), "model_scores.csv"), model_scores)
   source_png(file.path(choice, "figures"), "choice_comparison_cohort.png", 3)
   source_png(file.path(choice, "figures"), "paired_mouse_differences.png", 4)
   for (i in seq_along(c("engagement_cohort_overview.png", "engagement_mouse_differences.png",
