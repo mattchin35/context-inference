@@ -14,7 +14,7 @@ import pandas as pd
 from . import project_utils, switch_persistence
 
 
-PRODUCER_VERSION = "context_switch_choices_v1"
+PRODUCER_VERSION = "context_switch_choices_v2"
 OUTPUT_SUFFIXES = {
     "persistence_summary": "_switch_persistence_summary.csv",
     "persistence_detail": "_switch_persistence_trials.csv",
@@ -33,17 +33,23 @@ def read_owned_csv(path: Path, session: str, suffix: str) -> pd.DataFrame:
     """Read a block- or trial-row CSV for a full session ID.
 
     Columns and units are unchanged. The returned DataFrame retains literal
-    missing-value markers. Without a session column, the file's basename must
-    carry the full session ID before the specified standard suffix.
+    missing-value markers. Older block exports may have a date-only session_ID
+    tag alongside an authoritative full session ID. Without a session column,
+    the file's basename must carry the full ID and standard suffix.
     """
     table = pd.read_csv(path, na_filter=False)
-    owner_fields = ("session", "source_session_id", "session_id", "session_ID")
-    session_fields = [field for field in owner_fields if field in table.columns]
+    full_fields = ("session", "source_session_id", "session_id")
+    session_fields = [field for field in full_fields if field in table.columns]
     mouse_fields = [field for field in ("mouse", "source_mouse") if field in table.columns]
     mouse = session.rsplit("_", 2)[0]
+    has_legacy_tag = "session_ID" in table.columns
+    allowed_tags = (session,)
+    if suffix == "_block_performance.csv" and session_fields:
+        allowed_tags += (session.rsplit("_", 1)[0],)
     if (
-        (not session_fields and path.name != session + suffix)
+        (not session_fields and not has_legacy_tag and path.name != session + suffix)
         or any(not table[field].eq(session).all() for field in session_fields)
+        or (has_legacy_tag and not table["session_ID"].isin(allowed_tags).all())
         or any(not table[field].eq(mouse).all() for field in mouse_fields)
     ):
         raise ValueError(f"Session ownership differs from {session}: {path}")
