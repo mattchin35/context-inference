@@ -367,15 +367,17 @@ predict_tts_exemplars <- function(blocks, exemplars) {
 }
 
 # Fit one exact candidate, collecting diagnostics rather than changing its terms.
-# Args: formula R formula; blocks prepared data.frame(n,p) in trial units.
-# Returns: list(model=lmerMod or NULL,messages=character diagnostic vector).
-fit_tts_mixed_candidate <- function(formula, blocks) {
+# Args: formula R formula; blocks prepared data.frame(n,p) in trial units;
+#   control an lmerControl list, defaulting to the historical strict rank check.
+# Returns: list(model=lmerMod or NULL, messages=character diagnostics, and
+#   identity_failed=logical scalar distinguishing a changed frame from an error).
+fit_tts_mixed_candidate <- function(formula, blocks, control = lme4::lmerControl(check.rankX = "stop.deficient")) {
   messages <- character()
   model <- tryCatch(
     withCallingHandlers(
       lme4::lmer(formula, data = blocks, REML = FALSE, na.action = stats::na.fail,
                  contrasts = list(side = stats::contr.treatment(c("right", "left"))),
-                 control = lme4::lmerControl(check.rankX = "stop.deficient")),
+                 control = control),
       warning = function(condition) {
         messages <<- c(messages, conditionMessage(condition))
         invokeRestart("muffleWarning")
@@ -387,14 +389,16 @@ fit_tts_mixed_candidate <- function(formula, blocks) {
     ),
     error = identity
   )
+  identity_failed <- FALSE
   if (inherits(model, "error")) {
     messages <- c(messages, conditionMessage(model))
     model <- NULL
   } else if (!identical(rownames(stats::model.frame(model)), blocks$row_id)) {
     messages <- c(messages, "Model frame changed the eligible observation identities.")
+    identity_failed <- TRUE
     model <- NULL
   }
-  list(model = model, messages = unique(messages))
+  list(model = model, messages = unique(messages), identity_failed = identity_failed)
 }
 
 # Compute deltas over available finite information criteria, preserving missingness.

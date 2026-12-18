@@ -104,7 +104,7 @@ render_saved_context_switch_report <- function(saved, output_root) {
       warnings <<- c(warnings, conditionMessage(warning))
       invokeRestart("muffleWarning")
     })
-  saved$render_version <- "context_switch_rerun_report_v3"
+  saved$render_version <- "context_switch_rerun_report_v4"
   saveRDS(saved, file.path(pending, "run.rds"))
   writeLines(c(paste("Rendered", format(Sys.time(), usetz = TRUE)),
     sprintf("Analysis stage duration %.2f seconds.", saved$elapsed_seconds),
@@ -220,8 +220,15 @@ render_saved_rule_report <- function(saved, key, tables, features, directory, cv
         stop("Could not verify the generated CV figure ", from, ".", call. = FALSE)
       }
     }
+    diagnostics_path <- file.path(saved$stages$cv, "diagnostics.csv")
+    diagnostics_copy <- out("cv_diagnostics.csv")
+    if (!file.copy(diagnostics_path, diagnostics_copy) ||
+        !identical(unname(heldout_path_hashes(diagnostics_path)), unname(heldout_path_hashes(diagnostics_copy)))) {
+      stop("Could not verify the copied CV diagnostics ", diagnostics_path, ".", call. = FALSE)
+    }
     inventory <- rbind(inventory, rerun_panel_sources("1B-C", file.path(saved$stages$cv,
-      c("model_scores.csv", "session_scores.csv", "fold_manifest.csv", "diagnostics.csv")), "plot_tts_cv"))
+      c("model_scores.csv", "session_scores.csv", "fold_manifest.csv")), "plot_tts_cv"),
+      rerun_panel_sources("1B-C", diagnostics_path, "run_tts_cv", basename(diagnostics_copy)))
   }
   penalty <- rerun_penalty_text(features, rule)
   if (penalty$paired) plot(plot_report_penalty_slopes(features, rule$abs_slope_limit, rule$slope_inclusive), "2B.png", 7.5, 6.5)
@@ -278,6 +285,7 @@ render_saved_rule_report <- function(saved, key, tables, features, directory, cv
     alternatives, "", "## Figure 1. Trials to switch and model selection", "", "### 1A. Define trials to switch", "",
     link("1A.png", "Worked block trial sequence"), example_text, "", "### 1B-C. Choose the session model", "",
     link("rmse_weightings.png", "Cross-validated RMSE by weighting"), link("session_rmse_by_model.png", "Session RMSE by model"), cv_text,
+    link("cv_diagnostics.csv", "Fold and full-fit diagnostics", FALSE),
     "", "## Figure 2. Characterize independent session fits", "", "### 2A. Independent session fit", "",
     link("2A_combined.png", "Worked session, both correct sides"), link("2A.png", "Worked session by correct side"),
     if (is.null(example$met_session)) example_text else "Both views show the additive M3 fit at lambda.min. Point size shows overlapping blocks.",
@@ -346,25 +354,35 @@ rerun_cv_text <- function(saved, figures) {
   directory <- saved$stages$cv
   digest <- saved$stage_marker_sha256[[directory]]
   scores <- rerun_stage_csv(directory, "model_scores.csv", digest)
+  diagnostics <- rerun_stage_csv(directory, "diagnostics.csv", digest)
+  notes <- tts_cv_fold_notes(diagnostics, scores)
   score <- scores[scores$model_id == "M3", ]
   if (is.finite(score$rmse_equal_session)) {
     outcome <- sprintf("Observed M3 RMSE in choices was %.3f (equal session), %.3f (pooled blocks), and %.3f (equal mouse).",
       score$rmse_equal_session, score$rmse_pooled_blocks, score$rmse_equal_mouse)
   } else {
     outcome <- sprintf("M3 RMSE is unavailable because it scored %d of %d held-out blocks.", score$n_scored, score$n_expected)
-    diagnostics <- rerun_stage_csv(directory, "diagnostics.csv", digest)
-    folds <- diagnostics[diagnostics$model_id == "M3" & diagnostics$fit_scope == "fold", ]
-    failed <- sum(folds$status %in% "convergence_warning")
-    if (failed) outcome <- paste(outcome, sprintf("%d of %d M3 fold fits missed the convergence criterion.",
-      failed, nrow(folds)))
   }
   rmse <- ifelse(is.finite(scores$rmse_equal_session), sprintf("%.3f", scores$rmse_equal_session), "Unavailable")
   coverage <- sprintf("%d / %d", scores$n_scored, scores$n_expected)
+  headings <- c("Model", "Equal-session RMSE (choices)", "Held-out blocks scored")
+  cells <- cbind(scores$model_id, rmse, coverage)
+  common_count <- tts_cv_common_block_count(scores)
+  if (!is.na(common_count)) {
+    common <- scores$rmse_common_equal_session
+    headings <- c(headings, "Common-block RMSE (choices)")
+    cells <- cbind(cells, ifelse(is.finite(common), sprintf("%.3f", common), "Unavailable"))
+  }
+  if (any(nzchar(notes))) {
+    headings <- c(headings, "Fold diagnostics")
+    cells <- cbind(cells, notes)
+  }
   c("M3 uses a common previous-reward slope across correct sides. RMSE is measured in choices.",
     "Equal session weights each session MSE equally. Pooled blocks weights each held-out block equally. Equal mouse first averages session MSE within mouse and then weights mice equally.",
-    outcome, "",
-    report_markdown_table(c("Model", "Equal-session RMSE (choices)", "Held-out blocks scored"),
-      cbind(scores$model_id, rmse, coverage)))
+    outcome,
+    if (!is.na(common_count)) sprintf("The common-block RMSE column weights sessions equally on the same %d of %d held-out blocks across candidates with scores.",
+      common_count, scores$n_expected[1L]),
+    "", report_markdown_table(headings, cells))
 }
 
 # Inputs: one registry row and no data. Returns fields and limits with units

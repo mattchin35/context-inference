@@ -188,7 +188,7 @@ write_tts_cv_figure <- function(plot, data, id, caption, output_dir, source_data
 # Render the saved cross-validation result without fitting models or reading raw data.
 # Args: run_dir character(1), an existing completed run directory containing
 #   complete.rds and fold_manifest.csv, predictions.csv, model_scores.csv,
-#   session_scores.csv and contrasts.csv. TTS/residual/RMSE units are choices, nrew is previous rewarded
+#   session_scores.csv, contrasts.csv and available diagnostics.csv. TTS/residual/RMSE units are choices, nrew is previous rewarded
 #   trials, and block_ix is the original within-session block index.
 # Returns data.frame with one row per PNG: figure_id, path, source_path,
 #   caption_path, status, message. figure_dir overrides the new figures subfolder.
@@ -205,6 +205,7 @@ plot_tts_cv <- function(run_dir, figure_dir = NULL) {
   model_scores <- read_tts_cv_report_table(run_dir, "model_scores")
   session_scores <- read_tts_cv_report_table(run_dir, "session_scores")
   contrasts <- read_tts_cv_report_table(run_dir, "contrasts")
+  diagnostics <- if (file.exists(file.path(run_dir, "diagnostics.csv"))) read_tts_cv_report_table(run_dir, "diagnostics")
   if (!all(c("block_ix", "mouse", "session") %in% names(manifest))) stop("fold_manifest.csv has an unexpected schema.", call. = FALSE)
   if (!all(c("model_id", "rmse_equal_session", "rmse_pooled_blocks", "rmse_equal_mouse", "status", "n_expected", "n_scored") %in% names(model_scores))) {
     stop("model_scores.csv has an unexpected schema.", call. = FALSE)
@@ -225,7 +226,14 @@ plot_tts_cv <- function(run_dir, figure_dir = NULL) {
   outputs <- list()
   cohort_caption <- sprintf("%d held-out blocks across %d sessions and %d mice.", nrow(manifest),
     length(unique(manifest$session)), length(unique(manifest$mouse)))
-  rmse_data <- do.call(rbind, lapply(c("equal_session", "pooled_blocks", "equal_mouse"), function(weighting) {
+  fold_notes <- tts_cv_fold_notes(diagnostics, model_scores)
+  noted <- nzchar(fold_notes)
+  diagnostics_caption <- if (any(noted)) paste(sprintf("%s (%d/%d blocks) %s",
+    model_scores$model_id[noted], model_scores$n_scored[noted], model_scores$n_expected[noted], fold_notes[noted]),
+    collapse = " ")
+  common_count <- tts_cv_common_block_count(model_scores)
+  weightings <- c("equal_session", "pooled_blocks", "equal_mouse")
+  rmse_data <- do.call(rbind, lapply(weightings, function(weighting) {
     data.frame(model_id = model_scores$model_id,
       weighting = weighting,
       rmse = model_scores[[paste0("rmse_", weighting)]],
@@ -240,11 +248,27 @@ plot_tts_cv <- function(run_dir, figure_dir = NULL) {
     ggplot2::geom_point(size = 3, na.rm = TRUE) +
     ggplot2::facet_wrap(~weighting_label, scales = "free_x") +
     ggplot2::labs(title = "Held-out TTS prediction error", x = "RMSE (choices)", y = "Candidate model", color = "Coverage")
+  common_caption <- NULL
+  if (!is.na(common_count)) {
+    common_caption <- sprintf("Common-block RMSE compares the same %d of %d held-out blocks across candidates with scores.",
+                              common_count, nrow(manifest))
+    if (common_count > 0L) {
+      common_data <- rmse_data
+      common_data$rmse <- unlist(model_scores[paste0("rmse_common_", weightings)], use.names = FALSE)
+      rmse_plot <- rmse_plot +
+        ggplot2::geom_point(data = common_data, ggplot2::aes(x = rmse, y = display_model, shape = "Common blocks"),
+                            inherit.aes = FALSE, color = "#A65326", size = 4, na.rm = TRUE) +
+        ggplot2::scale_shape_manual(name = NULL, values = c("Common blocks" = 1))
+    }
+  }
   incomplete <- unique(model_scores$model_id[model_scores$status != "complete"])
+  zero_scores <- model_scores$model_id[model_scores$n_scored == 0L]
   rmse_caption <- paste(cohort_caption,
     "Equal-session, pooled-block, and equal-mouse RMSE weightings come from the saved score table.",
     if (length(incomplete)) paste0("Primary RMSE is unavailable for ", paste(incomplete, collapse = ", "), " because coverage is incomplete.") else
-      "All candidates scored every held-out block.")
+      "All candidates scored every held-out block.",
+    common_caption, if (length(zero_scores)) paste0("No scored blocks for ", paste(zero_scores, collapse = ", "), "."),
+    diagnostics_caption)
   outputs[[length(outputs) + 1L]] <- write_tts_cv_figure(rmse_plot, rmse_data, "rmse_weightings", rmse_caption,
     output_dir, source_data = model_scores, source_suffix = "model_scores_source")
 
@@ -258,7 +282,10 @@ plot_tts_cv <- function(run_dir, figure_dir = NULL) {
     ggplot2::scale_x_discrete(drop = FALSE) +
     ggplot2::labs(title = "Held-out RMSE by session", x = "Candidate model", y = "Session RMSE (choices)")
   session_caption <- paste(cohort_caption, "Each dot is one session with complete coverage for that model.",
-    "Dark points mark medians. Bars span the 25th to 75th percentiles across sessions.")
+    "Dark points mark medians. Bars span the 25th to 75th percentiles across sessions.",
+    paste0("Complete sessions by model: ", paste(sprintf("%s %d", model_scores$model_id,
+      as.integer(table(session_rmse$points$model_id)[model_scores$model_id])), collapse = ", "), "."),
+    diagnostics_caption)
   outputs[[length(outputs) + 1L]] <- write_tts_cv_figure(session_plot, session_rmse$points,
     "session_rmse_by_model", session_caption, output_dir)
 

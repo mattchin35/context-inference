@@ -98,14 +98,15 @@ plan_tts_cv_run <- function(cohort_dir, output_root, seed, requested_k, workers)
   formulas <- tts_cv_candidate_formulas()
   formula_text <- vapply(formulas, tts_cv_formula_text, character(1))
   source_hashes <- tts_cv_sha256(.tts_cv_runner_directory, tts_cv_source_names())
-  package_names <- c("lme4", "Matrix", "nloptr", "reformulas")
+  package_names <- c("lme4", "Matrix", "nloptr", "minqa", "reformulas")
   package_versions <- stats::setNames(character(length(package_names)), package_names)
   for (package in package_names) {
     package_versions[package] <- tryCatch(as.character(utils::packageVersion(package)),
                                           error = function(failure) "not installed")
   }
-  cache_key <- list(analysis_version = "tts_cv_v1", input_sha256 = input_hashes, source_sha256 = source_hashes,
+  cache_key <- list(analysis_version = "tts_cv_v2", input_sha256 = input_hashes, source_sha256 = source_hashes,
                     formulas = formula_text, r_version = R.version.string, package_versions = package_versions,
+                    optimizer_settings = tts_cv_optimizer_settings(),
                     seed = as.integer(seed), requested_k = split$requested_k, used_k = split$used_k,
                     manifest = split$manifest)
   folds <- if (split$feasible) seq_len(split$used_k) else integer()
@@ -536,7 +537,7 @@ publish_tts_cv_results <- function(tables, plan, metadata, directory, started) {
   metadata$elapsed_seconds <- proc.time()[["elapsed"]] - started
   metadata$completed_at <- Sys.time()
   append_tts_cv_log(directory, sprintf("Saved and validated all numeric tables after %.2f seconds", metadata$elapsed_seconds))
-  write_tts_cv_summary(directory, plan, tables$model_scores, metadata)
+  write_tts_cv_summary(directory, plan, tables$model_scores, metadata, diagnostics)
   save_tts_cv_rds(metadata, file.path(directory, "metadata.rds"))
   marker <- list(cache_key = plan$cache_key, files_sha256 = tts_cv_sha256(directory, tts_cv_required_outputs()))
   save_tts_cv_rds(marker, file.path(directory, "complete.rds"))
@@ -545,12 +546,24 @@ publish_tts_cv_results <- function(tables, plan, metadata, directory, started) {
 
 # Write a scientific run summary from the just-validated cohort and model scores.
 # Args: directory absolute run path, plan and metadata lists, model_scores
-# data.frame(7, p) with RMSE in choices. Returns invisible NULL.
-write_tts_cv_summary <- function(directory, plan, model_scores, metadata) {
-  model_lines <- sprintf("| %s | %s | %d/%d | %s |", model_scores$model_id, model_scores$status,
-                         model_scores$n_scored, model_scores$n_expected,
-                         ifelse(is.na(model_scores$rmse_equal_session), "Unavailable",
-                                sprintf("%.3f", model_scores$rmse_equal_session)))
+# data.frame(7, p) with RMSE in choices, and a diagnostic data.frame of folded
+# and full fits. Returns invisible NULL after writing SUMMARY.md.
+write_tts_cv_summary <- function(directory, plan, model_scores, metadata, diagnostics) {
+  coverage <- sprintf("%d/%d", model_scores$n_scored, model_scores$n_expected)
+  primary <- ifelse(is.finite(model_scores$rmse_equal_session), sprintf("%.3f", model_scores$rmse_equal_session), "Unavailable")
+  notes <- tts_cv_fold_notes(diagnostics, model_scores)
+  common_count <- tts_cv_common_block_count(model_scores)
+  headings <- c("Model", "Coverage status", "Scored blocks", "Primary RMSE (choices)")
+  cells <- cbind(model_scores$model_id, model_scores$status, coverage, primary)
+  if (!is.na(common_count)) {
+    common <- model_scores$rmse_common_equal_session
+    headings <- c(headings, "Common-block RMSE (choices)")
+    cells <- cbind(cells, ifelse(is.finite(common), sprintf("%.3f", common), "Unavailable"))
+  }
+  headings <- c(headings, "Fold diagnostics")
+  cells <- cbind(cells, notes)
+  table <- apply(rbind(headings, rep("---", length(headings)), cells), 1L,
+    function(row) paste0("| ", paste(row, collapse = " | "), " |"))
   text <- c("# TTS cross-validation", "",
             "Predict choices before the first correct response in held-out blocks of known sessions.", "",
             sprintf("The analysis included %d eligible blocks across %d sessions and %d mice.",
@@ -560,8 +573,10 @@ write_tts_cv_summary <- function(directory, plan, model_scores, metadata) {
             sprintf("The final run attempt took %.2f seconds.", metadata$elapsed_seconds), "",
             "## Held-out prediction error", "",
             "Primary RMSE weights sessions equally and measures prediction error in choices. Only models with complete coverage have a primary RMSE.",
-            "", "| Model | Coverage status | Scored blocks | Primary RMSE (choices) |", "| --- | --- | --- | --- |",
-            model_lines, "", "## Sessions", "", paste0("- ", plan$support$session))
+            if (!is.na(common_count)) sprintf("Common-block RMSE compares the same %d of %d blocks across candidates with scores.",
+              common_count, nrow(plan$manifest)),
+            "[Fold and full-fit diagnostics](diagnostics.csv)", "", table, "",
+            "## Sessions", "", paste0("- ", plan$support$session))
   if (!is.null(metadata$historical_source_drift)) {
     text <- c(text, "", "## Historical source comparison", "", metadata$historical_source_drift$note)
   }

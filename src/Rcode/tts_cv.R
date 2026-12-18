@@ -124,8 +124,9 @@ fit_tts_cv_full <- function(blocks, model_id, formula) {
 #   mouse MSEs and contrast MSE improvements are in choices^2. Cohort RMSEs and
 #   contrast RMSE improvements are in choices. Coverage includes n_expected,
 #   n_scored, status and affected fold IDs for each scope. Primary scores require
-#   complete coverage. Secondary contrasts are available-case comparisons on
-#   common block IDs, using only represented sessions/mice for their means.
+#   complete coverage. The model scores also include RMSEs on the intersection
+#   of scored blocks across models with any valid scores. Secondary contrasts
+#   use each pair's common blocks. Both use only represented sessions and mice.
 score_tts_cv <- function(predictions, manifest, comparisons = NULL) {
   model_ids <- names(tts_cv_candidate_formulas())
   if (is.null(comparisons)) {
@@ -140,6 +141,9 @@ score_tts_cv <- function(predictions, manifest, comparisons = NULL) {
   }
   errors <- align_tts_cv_squared_errors(predictions, manifest, model_ids)
   groups <- make_tts_cv_score_groups(manifest)
+  participates <- colSums(!is.na(errors)) > 0L
+  common <- any(participates) & (rowSums(!is.na(errors[, participates, drop = FALSE])) == sum(participates))
+  n_common <- sum(common)
   summaries <- stats::setNames(vector("list", length(model_ids)), model_ids)
   session_scores <- mouse_scores <- model_scores <- summaries
   for (model_id in model_ids) {
@@ -153,13 +157,28 @@ score_tts_cv <- function(predictions, manifest, comparisons = NULL) {
     session_scores[[model_id]] <- summary[summary$scope == "session", columns, drop = FALSE]
     mouse_scores[[model_id]] <- summary[summary$scope == "mouse", setdiff(columns, "session"), drop = FALSE]
     cohort <- summary[summary$scope == "cohort", , drop = FALSE]
+    common_mse <- rep(NA_real_, 3L)
+    if (participates[[model_id]] && n_common > 0L) {
+      if (all(common)) {
+        common_mse <- cohort$mse
+      } else {
+        common_error <- errors[, model_id]
+        common_error[!common] <- NA_real_
+        common_summary <- summarize_tts_cv_errors(common_error, manifest$fold, groups)
+        common_mse <- common_summary$mse[common_summary$scope == "cohort"]
+      }
+    }
     model_scores[[model_id]] <- data.frame(
       model_id = model_id,
       rmse_equal_session = sqrt(cohort$mse[cohort$weighting == "equal_session"]),
       rmse_pooled_blocks = sqrt(cohort$mse[cohort$weighting == "pooled_blocks"]),
       rmse_equal_mouse = sqrt(cohort$mse[cohort$weighting == "equal_mouse"]),
       n_expected = cohort$n_expected[1L], n_scored = cohort$n_scored[1L],
-      status = cohort$status[1L], affected_folds = cohort$affected_folds[1L]
+      status = cohort$status[1L], affected_folds = cohort$affected_folds[1L],
+      n_common = if (participates[[model_id]]) n_common else 0L,
+      rmse_common_equal_session = sqrt(common_mse[1L]),
+      rmse_common_pooled_blocks = sqrt(common_mse[2L]),
+      rmse_common_equal_mouse = sqrt(common_mse[3L])
     )
   }
 
@@ -191,6 +210,59 @@ score_tts_cv <- function(predictions, manifest, comparisons = NULL) {
        mouse_scores = do.call(rbind, unname(mouse_scores)),
        model_scores = do.call(rbind, unname(model_scores)),
        contrasts = do.call(rbind, contrasts))
+}
+
+# Describe relevant prediction-fold outcomes in model-score row order.
+# Args: diagnostic and score data.frames, with one row per model/fold and one
+#   per model respectively. NULL or older diagnostics can omit retry evidence.
+# Returns a character vector of fold notes, one per model, with empty entries
+#   for models without any documented issue or successful retry.
+tts_cv_fold_notes <- function(diagnostics, model_scores) {
+  notes <- character(nrow(model_scores))
+  if (is.null(diagnostics)) return(notes)
+  folds <- diagnostics[diagnostics$fit_scope %in% "fold", , drop = FALSE]
+  modern <- all(c("fold", "converged", "selected_optimizer", "retry_optimizer", "n_scored") %in% names(folds))
+  for (i in seq_len(nrow(model_scores))) {
+    model <- model_scores$model_id[i]
+    rows <- folds[folds$model_id %in% model, , drop = FALSE]
+    if (modern) {
+      recovered <- rows$converged %in% TRUE & nzchar(rows$retry_optimizer, keepNA = TRUE) &
+        rows$selected_optimizer == rows$retry_optimizer
+      warned <- rows$converged %in% FALSE & rows$n_scored > 0L
+      missing <- rows$n_scored %in% 0L
+      details <- c(tts_cv_fold_note(rows$fold[which(recovered)], "converged on retry"),
+                   tts_cv_fold_note(rows$fold[which(warned)], "retained predictions with a convergence warning"),
+                   tts_cv_fold_note(rows$fold[missing], "no usable predictions"))
+    } else {
+      warned <- rows$status %in% "convergence_warning"
+      details <- if (any(warned)) {
+        message <- sprintf("%d of %d %s fold fits missed the convergence criterion", sum(warned), nrow(rows), model)
+        if ("fold" %in% names(rows)) {
+          message <- paste0(message, " (folds ", paste(sort(rows$fold[warned]), collapse = ", "), ")")
+        }
+        message
+      }
+    }
+    if (length(details)) notes[i] <- paste0(paste(details, collapse = "; "), ".")
+  }
+  notes
+}
+
+# Args: integer fold IDs and a character description. Returns a note or NULL.
+tts_cv_fold_note <- function(folds, description) {
+  if (length(folds)) {
+    sprintf("%s in %s %s", description, if (length(folds) == 1L) "fold" else "folds",
+            paste(sort(folds), collapse = ", "))
+  }
+}
+
+# Args: saved model-score data.frame. Returns the common block count or
+#   integer NA when all models are complete or the saved run lacks the score.
+tts_cv_common_block_count <- function(model_scores) {
+  if (any(model_scores$n_scored < model_scores$n_expected) && any(is.finite(model_scores$n_common))) {
+    return(max(model_scores$n_common, na.rm = TRUE))
+  }
+  NA_integer_
 }
 
 # Validate the full block/model grid and align valid scores by explicit keys.
@@ -374,10 +446,50 @@ fit_tts_cv_model <- function(train, test, model_id, formula, fold) {
                                                                   "Training fixed-effect design is rank deficient.")))
   }
 
+  if (!mixed) return(fit_tts_cv_attempt(result, train, test, formula, design, control = NULL))
+  settings <- tts_cv_optimizer_settings()
+  first_control <- lme4::lmerControl(optimizer = settings$first, check.rankX = "stop.deficient")
+  first <- fit_tts_cv_attempt(result, train, test, formula, design, first_control)
+  retry <- NULL
+  selected <- first
+  optimizer <- settings$first
+  if (fit_scope == "fold" && isTRUE(first$retryable)) {
+    retry_control <- lme4::lmerControl(optimizer = settings$retry, check.rankX = "stop.deficient",
+                                      optCtrl = list(maxfun = settings$retry_maxfun))
+    retry <- fit_tts_cv_attempt(result, train, test, formula, design, retry_control)
+    if (isTRUE(retry$usable_prediction) && (retry$diagnostics$converged || !isTRUE(first$usable_prediction))) {
+      selected <- retry
+      optimizer <- settings$retry
+    }
+  }
+  usable <- if (nrow(test)) isTRUE(selected$usable_prediction) else is.finite(selected$diagnostics$n_parameters)
+  selected$diagnostics$selected_optimizer <- if (usable) optimizer else NA_character_
+  selected$diagnostics <- add_tts_cv_attempt_evidence(selected$diagnostics, "first", settings$first, first$diagnostics)
+  if (!is.null(retry)) {
+    selected$diagnostics <- add_tts_cv_attempt_evidence(selected$diagnostics, "retry", settings$retry, retry$diagnostics)
+  }
+  selected$retryable <- selected$usable_prediction <- NULL
+  selected
+}
+
+# Return the named first and retry optimizer settings for fitting and cache identity.
+# Args: none. Returns list of optimizer strings and an integer iteration budget.
+tts_cv_optimizer_settings <- function() {
+  list(first = "nloptwrap", retry = "bobyqa", retry_maxfun = 100000L)
+}
+
+# Fit one attempt on validated rows and predict keyed held-out choices.
+# Args: empty fit tables, prepared train/test data.frames and R formula as in
+#   fit_tts_cv_model(), captured fixed design, and lmerControl or NULL for OLS.
+# Returns: populated fit tables. Mixed attempts also supply retry eligibility
+#   and whether at least one correctly keyed finite prediction was produced.
+fit_tts_cv_attempt <- function(result, train, test, formula, design, control) {
+  mixed <- !is.null(control)
   if (mixed) {
-    fitted <- fit_tts_mixed_candidate(formula, train)
+    fitted <- fit_tts_mixed_candidate(formula, train, control)
     model <- fitted$model
     messages <- c(design$messages, fitted$messages)
+    if (is.null(model)) result$retryable <- !isTRUE(fitted$identity_failed)
   } else {
     fitted <- capture_tts_cv_conditions(stats::lm(formula, data = train, contrasts = design$value$contrasts,
                                                   na.action = stats::na.fail))
@@ -400,11 +512,14 @@ fit_tts_cv_model <- function(train, test, model_id, formula, fold) {
     result <- add_tts_cv_mixed_diagnostics(result, model)
     messages <- c(messages, result$diagnostics$convergence_message)
     if (!result$diagnostics$converged) {
-      return(mark_tts_cv_fit_unavailable(result, "convergence_warning", messages))
+      if (!nrow(test)) return(mark_tts_cv_fit_unavailable(result, "convergence_warning", messages))
+      result$retryable <- TRUE
     }
   }
   messages <- unique(messages[nzchar(messages)])
-  fit_status <- if (isTRUE(result$diagnostics$singular)) "singular" else if (length(messages)) "warning" else "ok"
+  fit_status <- if (!result$diagnostics$converged) "warning" else if (isTRUE(result$diagnostics$singular)) {
+    "singular"
+  } else if (length(messages)) "warning" else "ok"
   result$diagnostics$status <- fit_status
   result$diagnostics$message <- paste(messages, collapse = "; ")
   if (!nrow(test)) return(result)
@@ -420,10 +535,12 @@ fit_tts_cv_model <- function(train, test, model_id, formula, fold) {
   }
   if (!is.numeric(predicted$value) || length(predicted$value) != nrow(test) ||
       (!is.null(names(predicted$value)) && !identical(names(predicted$value), test$row_id))) {
+    result$retryable <- NULL
     return(mark_tts_cv_fit_unavailable(result, "prediction_error", c(messages, "Prediction changed the test row IDs.")))
   }
 
   estimate <- as.numeric(predicted$value)
+  if (mixed) result$usable_prediction <- any(is.finite(estimate))
   residual <- test$tts - estimate
   squared_error <- residual^2
   valid <- is.finite(estimate) & is.finite(residual) & is.finite(squared_error)
@@ -432,10 +549,22 @@ fit_tts_cv_model <- function(train, test, model_id, formula, fold) {
   result$predictions$residual[valid] <- residual[valid]
   result$predictions$squared_error[valid] <- squared_error[valid]
   result$predictions$status <- ifelse(valid, fit_status, "prediction_error")
+  result$diagnostics$n_scored <- sum(valid)
   result$diagnostics$status <- if (all(valid)) fit_status else "prediction_error"
   if (any(!valid)) messages <- c(messages, "Nonfinite prediction or error for one or more test blocks.")
   result$diagnostics$message <- paste(unique(messages), collapse = "; ")
   result
+}
+
+# Copy one attempted optimizer's own diagnostic evidence into the selected row.
+# Args: one-row diagnostic data.frames, prefix and optimizer character scalars.
+# Returns: the selected diagnostic row, with unitless attempt metadata.
+add_tts_cv_attempt_evidence <- function(diagnostics, prefix, optimizer, attempt) {
+  fields <- c("status", "converged", "optimizer_code", "optimizer_message", "message", "gradient_check", "hessian_check")
+  evidence <- attempt[fields]
+  evidence$optimizer <- optimizer
+  diagnostics[paste0(prefix, "_", names(evidence))] <- evidence
+  diagnostics
 }
 
 # Evaluate fixed-effect rank separately from grouping/covariance support.
@@ -473,13 +602,20 @@ new_tts_cv_fit_result <- function(train, test, model_id, formula, fold, fit_scop
   derivative_reason <- if (mixed) "No fitted mixed model." else "Ordinary linear regression."
   diagnostics <- data.frame(
     model_id = model_id, fold = fold, fit_scope = fit_scope, formula = paste(deparse(formula), collapse = " "),
-    n_train = nrow(train), n_test = nrow(test), n_mice = length(unique(train$mouse)),
+    n_train = nrow(train), n_test = nrow(test), n_scored = 0L, n_mice = length(unique(train$mouse)),
     n_sessions = length(unique(train$session)), fixed_rank = NA_integer_, fixed_columns = NA_integer_,
     optimizer_code = NA_integer_, optimizer_message = "", convergence_message = "", converged = FALSE,
     singular = NA, singular_groups = NA_character_, gradient_check = derivative_status,
     gradient_check_reason = derivative_reason, hessian_check = derivative_status,
     hessian_check_reason = derivative_reason, n_parameters = NA_integer_, residual_scale = NA_real_,
-    status = "fit_error", message = "", stringsAsFactors = FALSE
+    status = "fit_error", message = "", selected_optimizer = NA_character_,
+    first_optimizer = NA_character_, first_status = NA_character_, first_converged = NA,
+    first_optimizer_code = NA_integer_, first_optimizer_message = NA_character_,
+    first_message = NA_character_, first_gradient_check = NA_character_, first_hessian_check = NA_character_,
+    retry_optimizer = NA_character_, retry_status = NA_character_, retry_converged = NA,
+    retry_optimizer_code = NA_integer_, retry_optimizer_message = NA_character_,
+    retry_message = NA_character_, retry_gradient_check = NA_character_, retry_hessian_check = NA_character_,
+    stringsAsFactors = FALSE
   )
   variance_components <- data.frame(grp = character(), var1 = character(), var2 = character(),
                                     vcov = numeric(), sdcor = numeric(), model_id = character(),
