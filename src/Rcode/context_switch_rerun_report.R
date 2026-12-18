@@ -74,7 +74,7 @@ render_saved_context_switch_report <- function(saved, output_root) {
     rerun_stage_rds(stages$comparison, "comparison.rds", digests[[stages$comparison]])
   }
   if (!is.null(stages$cv)) {
-    cv_inputs <- paste0(c("fold_manifest", "predictions", "model_scores", "session_scores", "contrasts"), ".csv")
+    cv_inputs <- paste0(c("fold_manifest", "predictions", "model_scores", "session_scores", "contrasts", "diagnostics"), ".csv")
     rerun_verify_stage(stages$cv, cv_inputs, digests[[stages$cv]])
   }
   dir.create(output_root, recursive = TRUE, showWarnings = FALSE)
@@ -104,7 +104,7 @@ render_saved_context_switch_report <- function(saved, output_root) {
       warnings <<- c(warnings, conditionMessage(warning))
       invokeRestart("muffleWarning")
     })
-  saved$render_version <- "context_switch_rerun_report_v1"
+  saved$render_version <- "context_switch_rerun_report_v2"
   saveRDS(saved, file.path(pending, "run.rds"))
   writeLines(c(paste("Rendered", format(Sys.time(), usetz = TRUE)),
     sprintf("Analysis stage duration %.2f seconds.", saved$elapsed_seconds),
@@ -221,7 +221,7 @@ render_saved_rule_report <- function(saved, key, tables, features, directory, cv
       }
     }
     inventory <- rbind(inventory, rerun_panel_sources("1B-C", file.path(saved$stages$cv,
-      c("model_scores.csv", "session_scores.csv", "fold_manifest.csv")), "plot_tts_cv"))
+      c("model_scores.csv", "session_scores.csv", "fold_manifest.csv", "diagnostics.csv")), "plot_tts_cv"))
   }
   penalty <- rerun_penalty_text(features, rule)
   if (penalty$paired) plot(plot_report_penalty_slopes(features, rule$abs_slope_limit, rule$slope_inclusive), "2B.png", 7.5, 6.5)
@@ -327,7 +327,8 @@ render_saved_rule_report <- function(saved, key, tables, features, directory, cv
 }
 
 # Inputs: saved rerun and applicable CV figure manifest. Returns the observed
-# M3 prediction results and weighting definitions, or the limiting owners.
+# M3 prediction results, weighting definitions and coverage by model, or
+# the limiting owners. The saved RMSE values are in choices.
 rerun_cv_text <- function(saved, figures) {
   if (is.null(figures)) {
     if (saved$scope$type == "session") return("Cohort prediction is unavailable for a single-session pilot.")
@@ -336,13 +337,28 @@ rerun_cv_text <- function(saved, figures) {
     return(paste("Cross-validated prediction is unavailable. Sessions with fewer than two eligible folds:",
       paste(limiting$session, collapse = ", ")))
   }
-  scores <- rerun_stage_csv(saved$stages$cv, "model_scores.csv", saved$stage_marker_sha256[[saved$stages$cv]])
+  directory <- saved$stages$cv
+  digest <- saved$stage_marker_sha256[[directory]]
+  scores <- rerun_stage_csv(directory, "model_scores.csv", digest)
   score <- scores[scores$model_id == "M3", ]
+  if (is.finite(score$rmse_equal_session)) {
+    outcome <- sprintf("Observed M3 RMSE in choices was %.3f (equal session), %.3f (pooled blocks), and %.3f (equal mouse).",
+      score$rmse_equal_session, score$rmse_pooled_blocks, score$rmse_equal_mouse)
+  } else {
+    outcome <- sprintf("M3 RMSE is unavailable because it scored %d of %d held-out blocks.", score$n_scored, score$n_expected)
+    diagnostics <- rerun_stage_csv(directory, "diagnostics.csv", digest)
+    folds <- diagnostics[diagnostics$model_id == "M3" & diagnostics$fit_scope == "fold", ]
+    failed <- sum(folds$status %in% "convergence_warning")
+    if (failed) outcome <- paste(outcome, sprintf("%d of %d M3 fold fits missed the convergence criterion.",
+      failed, nrow(folds)))
+  }
+  rmse <- ifelse(is.finite(scores$rmse_equal_session), sprintf("%.3f", scores$rmse_equal_session), "Unavailable")
+  coverage <- sprintf("%d / %d", scores$n_scored, scores$n_expected)
   c("M3 uses a common previous-reward slope across correct sides. RMSE is measured in choices.",
     "Equal session weights each session MSE equally. Pooled blocks weights each held-out block equally. Equal mouse first averages session MSE within mouse and then weights mice equally.",
-    sprintf("Observed M3 RMSE in choices was %.3f (equal session), %.3f (pooled blocks), and %.3f (equal mouse).",
-      score$rmse_equal_session, score$rmse_pooled_blocks, score$rmse_equal_mouse),
-    report_markdown_table(c("Model", "Equal-session RMSE (choices)"), cbind(scores$model_id, format(round(scores$rmse_equal_session, 3)))))
+    outcome, "",
+    report_markdown_table(c("Model", "Equal-session RMSE (choices)", "Held-out blocks scored"),
+      cbind(scores$model_id, rmse, coverage)))
 }
 
 # Inputs: one registry row and no data. Returns fields and limits with units
