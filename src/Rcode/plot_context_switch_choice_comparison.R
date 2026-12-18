@@ -44,7 +44,7 @@ read_choice_plot_metadata <- function(run_dir) {
     stop("Choice comparison metadata or completion marker is malformed.", call. = FALSE)
   }
   has_inference <- identical(metadata$version, "context_switch_choice_comparison_v2") &&
-    identical(metadata$rule_id, "fitted_primary")
+    (identical(metadata$rule_id, "fitted_primary") || is.data.frame(metadata$rule))
   if (has_inference && is.null(marker$output_sha256)) {
     stop("complete.rds does not cover saved v2 inference.csv hashes.", call. = FALSE)
   }
@@ -229,7 +229,8 @@ choice_cohort_caption <- function(metadata, inference = NULL) {
                      metadata$rule_id, metadata$rule_version, definition, membership_text)
   scope_type <- if (is.list(metadata$scope)) metadata$scope$type else metadata$scope
   if (is.null(inference) || !identical(metadata$version, "context_switch_choice_comparison_v2") ||
-      !identical(metadata$rule_id, "fitted_primary") || !identical(scope_type, "cohort")) return(caption)
+      !(identical(metadata$rule_id, "fitted_primary") || is.data.frame(metadata$rule)) ||
+      !identical(scope_type, "cohort")) return(caption)
   validate_choice_plot_table(inference, c("rule_id", "rule_version", "outcome", "contrast", "n_paired", "mean_pp", "p_t_holm"),
                              "inference.csv")
   average <- inference[inference$contrast %in% "average" & inference$rule_id %in% metadata$rule_id &
@@ -353,8 +354,9 @@ write_choice_difference_figure <- function(paired, metadata, figure_dir) {
 #   complete.rds, mouse_estimates.rds, cohort_estimates.csv, and
 #   paired_mouse_estimates.csv. Values are proportions except difference_pp,
 #   which is percentage points; positions are choice indices. Returns absolute
-#   report directory containing PNGs and matching source CSVs. No fitting occurs.
-plot_context_switch_choice_comparison <- function(run_dir) {
+#   report directory containing PNGs and matching source CSVs. An optional
+#   figure_dir overrides the destination; include_mouse enables mouse curves.
+plot_context_switch_choice_comparison <- function(run_dir, figure_dir = NULL, include_mouse = TRUE) {
   if (!requireNamespace("ggplot2", quietly = TRUE)) stop("ggplot2 is required for choice comparison plots.", call. = FALSE)
   if (!is.character(run_dir) || length(run_dir) != 1L || is.na(run_dir) || !nzchar(run_dir) || !dir.exists(run_dir)) {
     stop("run_dir must be an existing directory path.", call. = FALSE)
@@ -366,10 +368,10 @@ plot_context_switch_choice_comparison <- function(run_dir) {
   cohort <- read_choice_plot_table(run_dir, "cohort_estimates.csv")
   paired <- read_choice_plot_table(run_dir, "paired_mouse_estimates.csv")
   tables <- select_choice_plot_estimates(mouse, cohort, paired, completed$rule_id, completed$rule_version)
-  figure_dir <- file.path(run_dir, "figures")
+  if (is.null(figure_dir)) figure_dir <- file.path(run_dir, "figures")
   if (!dir.exists(figure_dir) && !dir.create(figure_dir, recursive = TRUE)) stop("Could not create figures directory.", call. = FALSE)
   write_choice_cohort_figure(tables, metadata, figure_dir, completed$inference)
-  for (mouse_id in unique(tables$mouse$mouse)) {
+  for (mouse_id in if (include_mouse) unique(tables$mouse$mouse) else character()) {
     write_choice_mouse_figure(tables$mouse[tables$mouse$mouse == mouse_id, , drop = FALSE], metadata, figure_dir)
   }
   write_choice_difference_figure(tables$paired, metadata, figure_dir)

@@ -278,8 +278,9 @@ draw_heldout_pilot <- function(session, path) {
 }
 
 # Inputs are a completed run and its verified saved data. Writes descriptive
-# figures and source tables to a new dated directory and returns its path.
-plot_context_switch_heldout <- function(run_dir) {
+# figures and source tables and returns the directory path. The default writes
+# a dated directory; figure_dir may specify an existing report directory.
+plot_context_switch_heldout <- function(run_dir, figure_dir = NULL, include_mouse = TRUE) {
   if (!requireNamespace("ggplot2", quietly = TRUE)) stop("ggplot2 is required to render the held-out report.")
   run_dir <- normalizePath(run_dir, mustWork = TRUE)
   saved <- read_heldout_plot_run(run_dir)
@@ -289,17 +290,19 @@ plot_context_switch_heldout <- function(run_dir) {
     if (nrow(tables$session_index) != 1L) stop("The pilot must contain exactly one session.")
     session <- read_heldout_plot_session(tables$session_index)
   }
-  parent <- file.path(run_dir, "figures")
-  dir.create(parent, recursive = TRUE, showWarnings = FALSE)
-  stem <- paste0("heldout_figures_", format(Sys.time(), "%Y-%m-%d_%H%M%S"))
-  report <- NULL
-  for (suffix in 0:999) {
-    candidate <- file.path(parent, paste0(stem, if (suffix) sprintf("_%03d", suffix) else ""))
-    if (dir.create(candidate, showWarnings = FALSE)) {
-      report <- candidate
-      break
+  report <- figure_dir
+  if (is.null(report)) {
+    parent <- file.path(run_dir, "figures")
+    dir.create(parent, recursive = TRUE, showWarnings = FALSE)
+    stem <- paste0("heldout_figures_", format(Sys.time(), "%Y-%m-%d_%H%M%S"))
+    for (suffix in 0:999) {
+      candidate <- file.path(parent, paste0(stem, if (suffix) sprintf("_%03d", suffix) else ""))
+      if (dir.create(candidate, showWarnings = FALSE)) {
+        report <- candidate
+        break
+      }
     }
-  }
+  } else dir.create(report, recursive = TRUE, showWarnings = FALSE)
   if (is.null(report)) stop("Could not create a dated held-out figure directory.")
   if (pilot) {
     draw_heldout_pilot(session, file.path(report, "pilot_split_counts.png"))
@@ -311,7 +314,7 @@ plot_context_switch_heldout <- function(run_dir) {
       "The second panel counts held-out blocks reaching choice 4 for each outcome.",
       "The reference count table reproduces the original whole-session numerators and denominators.")
   } else {
-    captions <- render_heldout_cohort(tables, report)
+    captions <- render_heldout_cohort(tables, report, include_mouse = include_mouse)
   }
   writeLines(captions, file.path(report, "captions.md"))
   report
@@ -327,8 +330,8 @@ write_heldout_figure_tables <- function(directory, tables) {
 }
 
 # Inputs are the saved cohort tables and a writable report directory. Writes
-# cohort and mouse figures with their source data and returns captions.
-render_heldout_cohort <- function(tables, report) {
+# cohort figures and optional mouse figures with their source data; returns captions.
+render_heldout_cohort <- function(tables, report, include_mouse = TRUE) {
   reference_effects <- transform(tables$reference$inference, design = "whole_session", portion = "whole",
                                  comparison = "whole_session")
   reference_curves <- transform(tables$reference$cohort_estimates, design = "whole_session", portion = "whole")
@@ -351,7 +354,7 @@ render_heldout_cohort <- function(tables, report) {
   draw_heldout_effects(effects, file.path(report, "effect_estimates.png"))
   write_heldout_figure_tables(report, list(behavioral_curves_source = curves, effect_estimates_source = effects,
                                           split_comparison = split_effects))
-  for (mouse in sort(unique(tables$session_index$mouse))) {
+  for (mouse in if (include_mouse) sort(unique(tables$session_index$mouse)) else character()) {
     name <- paste0("mouse_comparison_", mouse)
     data <- heldout_mouse_plot_data(tables$split, mouse)
     draw_heldout_mouse(data, mouse, file.path(report, paste0(name, ".png")))

@@ -191,10 +191,12 @@ report_latency_holm_table <- function(inference) {
                         cbind(unname(engagement_report_endpoints[endpoints]), displayed))
 }
 
-# Inputs: existing contextProjectData directory and output-root path. Returns
+# Inputs: existing contextProjectData directory and output-root path, or a
+# saved rerun list with exact numerical stage paths and report inputs. Returns
 # the new report directory after writing figures, tables, links, script snapshots,
 # REPORT.md and run log. Saved latency values remain in seconds.
-render_context_switch_report <- function(data_root, output_root) {
+render_context_switch_report <- function(data_root = NULL, output_root, saved = NULL) {
+  if (!is.null(saved)) return(render_saved_context_switch_report(saved, output_root))
   if (!is.character(data_root) || length(data_root) != 1L || !dir.exists(data_root)) {
     stop("data_root must be one existing contextProjectData directory.", call. = FALSE)
   }
@@ -573,6 +575,8 @@ report_parse_arguments <- function(arguments) {
   }
   values
 }
+
+source(file.path(report_renderer_dir, "context_switch_rerun_report.R"), local = TRUE)
 
 if (sys.nframe() == 0L) {
   report_arguments <- report_parse_arguments(commandArgs(TRUE))

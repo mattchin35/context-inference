@@ -131,3 +131,27 @@ From R, source `plot_tts_results.R` and call `plot_tts_results(result_dir)` to
 obtain the same manifest. Rendering does not fit models or overwrite previous
 figures. The initial implementation uses ggplot2 and base graphics; Flexplot is
 not required to produce these exports.
+
+## Rerun context-switch analyses for a named cohort
+
+Each selected recording needs its original `<session>_trials.csv` in the
+owning `processed` directory. Include `<session>_block_performance.csv` for
+TTS fits and `<session>_augmented_trials.csv` to generate choice summaries
+and map the original trial timings. The preview lists missing inputs and
+checks which analyses those inputs can support. Start from the checkout
+root with the R packages above and the project's `uv` environment installed.
+
+```bash
+Rscript --vanilla src/Rcode/run_context_switch_rerun.R --cohort followup \
+  --data-root /path/to/data --mice M01,M02,M03 --from 2026-09-01 --to 2026-12-01 --preview
+Rscript --vanilla src/Rcode/run_context_switch_rerun.R --cohort followup \
+  --data-root /path/to/data --mice M01,M02,M03 --from 2026-09-01 --to 2026-12-01
+```
+
+The command prints the location of `REPORT.md` under
+`cross_mouse_analysis/tts_criterion/summary_figures/followup/`. Its links
+include the figures, their source tables and any rule comparisons. Rerun
+with the same cohort name and data root to replay the saved selection.
+Add `--refresh` to scan the recordings again and publish a new snapshot.
+Use `--render-only /path/to/completed/run` to draw a new report from saved
+results, even if the original trial files are inaccessible.

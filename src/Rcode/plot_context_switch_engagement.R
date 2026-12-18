@@ -154,14 +154,15 @@ context_switch_engagement_report_data <- function(run_dir) {
                            captions["mouse_differences"]))
 }
 
-# Input: one completed run directory. Saves captioned light-background PNGs
-# beside the E3 tables and returns named absolute paths to those figures.
-plot_context_switch_engagement <- function(run_dir) {
+# Inputs: completed run directory, optional figure destination and optional
+# endpoint-keyed reasons for missing latency support. Returns named PNG paths.
+plot_context_switch_engagement <- function(run_dir, figure_dir = run_dir, unavailable_reason = NULL) {
   report <- context_switch_engagement_report_data(run_dir)
-  run_dir <- normalizePath(run_dir, mustWork = TRUE)
+  dir.create(figure_dir, recursive = TRUE, showWarnings = FALSE)
+  figure_dir <- normalizePath(figure_dir, mustWork = TRUE)
   if ("pilot_sessions" %in% names(report)) {
-    paths <- c(pilot_sessions = file.path(run_dir, "engagement_pilot_sessions.png"),
-               companion_table = file.path(run_dir, "engagement_companion_table.png"))
+    paths <- c(pilot_sessions = file.path(figure_dir, "engagement_pilot_sessions.png"),
+               companion_table = file.path(figure_dir, "engagement_companion_table.png"))
     pilot_plot <- ggplot2::ggplot(report$pilot_sessions,
       ggplot2::aes(x = selection_name, y = median_s)) +
       ggplot2::geom_point(color = classification_group_colors[1L], size = 2.8, na.rm = TRUE) +
@@ -181,9 +182,10 @@ plot_context_switch_engagement <- function(run_dir) {
     return(paths)
   }
 
-  paths <- c(cohort_overview = file.path(run_dir, "engagement_cohort_overview.png"),
-             mouse_differences = file.path(run_dir, "engagement_mouse_differences.png"),
-             companion_table = file.path(run_dir, "engagement_companion_table.png"))
+  paths <- c(cohort_overview = file.path(figure_dir, "engagement_cohort_overview.png"),
+             mouse_differences = file.path(figure_dir, "engagement_mouse_differences.png"),
+             companion_table = file.path(figure_dir, "engagement_companion_table.png"))
+  if (!is.null(unavailable_reason)) report$inference$unavailable_reason <- unname(unavailable_reason[report$inference$endpoint])
   overview_plot <- plot_engagement_overview(report$mouse_differences, report$inference, report$paired_support)
   save_engagement_report_plot(overview_plot, paths[["cohort_overview"]], width = 11, height = 10)
 
@@ -229,22 +231,21 @@ engagement_session_cloud_data <- function(selections, selection = "all_choices")
   list(points = points, groups = groups, mice = mice)
 }
 
-# Input: one completed engagement run directory. Writes the all-choice session
+# Inputs: completed engagement run and optional figure destination. Writes all-choice session
 # median latency PNG in seconds and returns its absolute path.
-plot_context_switch_engagement_session_cloud <- function(run_dir) {
+plot_context_switch_engagement_session_cloud <- function(run_dir, figure_dir = run_dir) {
   run <- read_engagement_report_run(run_dir)
-  path <- file.path(run$run_dir, "engagement_session_latency_cloud.png")
+  path <- file.path(figure_dir, "engagement_session_latency_cloud.png")
   render_engagement_session_cloud(run$tables$session_selections, "all_choices", path)
 }
 
-# Input: one completed engagement run directory. Writes session median
-# latency PNGs for the eight additional selections and returns absolute paths
-# named by selection ID. All plots use seconds.
-plot_context_switch_engagement_session_clouds <- function(run_dir) {
+# Inputs: completed engagement run, optional figure directory, and additional
+# selection IDs. Returns PNG paths keyed by selection. All plots use seconds.
+plot_context_switch_engagement_session_clouds <- function(run_dir, figure_dir = run_dir,
+  selections = setdiff(names(engagement_report_selections), "all_choices")) {
   run <- read_engagement_report_run(run_dir)
-  selections <- setdiff(names(engagement_report_selections), "all_choices")
   filenames <- paste0("engagement_session_latency_cloud_", selections, ".png")
-  paths <- stats::setNames(file.path(run$run_dir, filenames), selections)
+  paths <- stats::setNames(file.path(figure_dir, filenames), selections)
   for (selection in selections) {
     paths[[selection]] <- render_engagement_session_cloud(
       run$tables$session_selections, selection, paths[[selection]]

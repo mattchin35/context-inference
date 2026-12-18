@@ -51,29 +51,33 @@ plot_report_split_averages <- function(reference, split) {
 # keyed by comparison, outcome and contrast, with omitted_mean_pp in percentage
 # points and n_paired_omitted after the four-session omission. Returns a ggplot
 # of full references and both kinds of omission, with common effect units.
-plot_report_omissions <- function(influence, omissions) {
+plot_report_omissions <- function(influence, omissions = NULL) {
   comparisons <- c(whole_session = "Whole session", five_fold_heldout = "Five-fold held-out")
   outcomes <- names(report_support_outcomes)
   keys <- c("comparison", "outcome")
   influence <- influence[influence$contrast == "average" &
     influence$comparison %in% names(comparisons) & influence$outcome %in% outcomes, ]
-  omissions <- omissions[omissions$contrast == "average" &
+  if (!is.null(omissions)) omissions <- omissions[omissions$contrast == "average" &
     omissions$comparison %in% names(comparisons) & omissions$outcome %in% outcomes, ]
 
   full <- unique(influence[c(keys, "full_mean", "n_paired")])
   names(full)[names(full) == "full_mean"] <- "estimate_pp"
-  full$omitted_mouse <- NA_character_
-  full$group <- "Full reference"
+  full$omitted_mouse <- rep(NA_character_, nrow(full))
+  full$group <- rep("Full reference", nrow(full))
   mouse <- influence[c(keys, "omitted_mouse", "omitted_mean", "n_paired")]
   names(mouse)[names(mouse) == "omitted_mean"] <- "estimate_pp"
   mouse$n_paired <- mouse$n_paired - 1L
-  mouse$group <- "Mouse omitted"
-  early <- omissions[c(keys, "omitted_mean_pp", "n_paired_omitted")]
-  names(early)[names(early) %in% c("omitted_mean_pp", "n_paired_omitted")] <- c("estimate_pp", "n_paired")
-  early$omitted_mouse <- NA_character_
-  early$group <- "Four early sessions"
-  estimates <- rbind(full, mouse, early)
-  rows <- c("Full reference", sort(unique(mouse$omitted_mouse)), "Four early sessions")
+  mouse$group <- rep("Mouse omitted", nrow(mouse))
+  estimates <- rbind(full, mouse)
+  rows <- c("Full reference", sort(unique(mouse$omitted_mouse)))
+  if (!is.null(omissions) && nrow(omissions)) {
+    early <- omissions[c(keys, "omitted_mean_pp", "n_paired_omitted")]
+    names(early)[names(early) %in% c("omitted_mean_pp", "n_paired_omitted")] <- c("estimate_pp", "n_paired")
+    early$omitted_mouse <- NA_character_
+    early$group <- "Four early sessions"
+    estimates <- rbind(estimates, early)
+    rows <- c(rows, "Four early sessions")
+  }
   estimates$row <- factor(ifelse(is.na(estimates$omitted_mouse), estimates$group, estimates$omitted_mouse),
                           levels = rev(rows))
   estimates$comparison <- factor(estimates$comparison, levels = names(comparisons))

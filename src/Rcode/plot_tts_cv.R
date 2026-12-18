@@ -191,8 +191,8 @@ write_tts_cv_figure <- function(plot, data, id, caption, output_dir, source_data
 #   session_scores.csv and contrasts.csv. TTS/residual/RMSE units are choices, nrew is previous rewarded
 #   trials, and block_ix is the original within-session block index.
 # Returns data.frame with one row per PNG: figure_id, path, source_path,
-#   caption_path, status, message. Each call writes into a new figures subfolder.
-plot_tts_cv <- function(run_dir) {
+#   caption_path, status, message. figure_dir overrides the new figures subfolder.
+plot_tts_cv <- function(run_dir, figure_dir = NULL) {
   if (!requireNamespace("ggplot2", quietly = TRUE)) stop("ggplot2 is required for TTS CV figures.", call. = FALSE)
   if (!is.character(run_dir) || length(run_dir) != 1L || is.na(run_dir) || !nzchar(run_dir) || !dir.exists(run_dir)) {
     stop("run_dir must be an existing directory path.", call. = FALSE)
@@ -219,7 +219,9 @@ plot_tts_cv <- function(run_dir) {
     contrasts <- rbind(contrasts, supplemental)
   }
 
-  output_dir <- create_tts_cv_figure_directory(run_dir)
+  output_dir <- figure_dir
+  if (is.null(output_dir)) output_dir <- create_tts_cv_figure_directory(run_dir) else
+    dir.create(output_dir, recursive = TRUE, showWarnings = FALSE)
   outputs <- list()
   cohort_caption <- sprintf("%d held-out blocks across %d sessions and %d mice.", nrow(manifest),
     length(unique(manifest$session)), length(unique(manifest$mouse)))

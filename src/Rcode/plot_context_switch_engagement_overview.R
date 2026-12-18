@@ -115,8 +115,14 @@ engagement_overview_inference_text <- function(inference, sep = ". ") {
     sprintf("[%+.0f, %+.0f] ms", 1000 * inference$ci_lower_s, 1000 * inference$ci_upper_s), "unavailable")
   effect <- ifelse(is.finite(inference$d_z), sprintf("%+.2f", inference$d_z), "unavailable")
   p <- ifelse(is.finite(inference$p_t_holm), sprintf("%.4g", inference$p_t_holm), "unavailable")
-  paste(paste0("Mean ", mean, ", 95% CI ", interval),
-        paste0("Paired Cohen's d_z = ", effect, ", paired t Holm p = ", p), sep = sep)
+  labels <- paste(paste0("Mean ", mean, ", 95% CI ", interval),
+                  paste0("Paired Cohen's d_z = ", effect, ", paired t Holm p = ", p), sep = sep)
+  reason <- inference$unavailable_reason
+  if (!is.null(reason)) {
+    unavailable <- which(!is.finite(inference$mean_difference_s) & !is.na(reason) & nzchar(reason))
+    labels[unavailable] <- paste(labels[unavailable], reason[unavailable], sep = sep)
+  }
+  labels
 }
 
 # Input: saved inference data frame keyed by endpoint. Returns a character
