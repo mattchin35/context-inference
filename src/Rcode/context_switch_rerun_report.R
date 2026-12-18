@@ -104,7 +104,7 @@ render_saved_context_switch_report <- function(saved, output_root) {
       warnings <<- c(warnings, conditionMessage(warning))
       invokeRestart("muffleWarning")
     })
-  saved$render_version <- "context_switch_rerun_report_v2"
+  saved$render_version <- "context_switch_rerun_report_v3"
   saveRDS(saved, file.path(pending, "run.rds"))
   writeLines(c(paste("Rendered", format(Sys.time(), usetz = TRUE)),
     sprintf("Analysis stage duration %.2f seconds.", saved$elapsed_seconds),
@@ -243,6 +243,11 @@ render_saved_rule_report <- function(saved, key, tables, features, directory, cv
   counts <- tables$heldout$reference$counts
   has_choices <- any(is.finite(counts$blocks) & counts$blocks > 0L & counts$session %in% labels$session[labels$label %in% choice_labels])
   if (has_choices) plot_context_switch_choice_comparison(stages$choice, figure_dir = directory, include_mouse = pilot)
+  choice_ci_figure <- "choice_comparison_cohort_ci.png"
+  if (file.exists(out(choice_ci_figure))) {
+    inventory <- rbind(inventory, rerun_panel_sources("5A", input("choice", "cohort_estimates.csv"),
+      "plot_context_switch_choice_comparison", choice_ci_figure))
+  }
   averages <- tables$choice$inference$contrast == "average"
   if (any(tables$choice$inference$n_paired[averages] > 0L)) {
     plot(plot_report_choice_averages(tables$choice$mouse_differences), "5C.png", 9, 6)
@@ -291,6 +296,7 @@ render_saved_rule_report <- function(saved, key, tables, features, directory, cv
     describe_session_order_inference(order$cohort_comparison)[-1L],
     "", "## Figure 5. Choice behavior at the two anchors", "", "### 5A-B. Cohort curves and paired mice", "",
     link("choice_comparison_cohort.png", "Choice outcomes by criterion group"),
+    link(choice_ci_figure, "Figure 5A with pointwise 95% confidence intervals", FALSE),
     link("paired_mouse_differences.png", "Paired mice by choice position"),
     if (pilot) link(paste0("choice_comparison_", labels$mouse, ".png"), "Observed choice proportions for the pilot session"),
     "[Whole-session choice counts](whole_session_choice_counts.csv) give successes and contributing blocks by selection and choice.",

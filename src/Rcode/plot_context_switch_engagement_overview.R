@@ -33,6 +33,8 @@ plot_engagement_overview <- function(differences, inference, support) {
   overview$label_name <- factor(overview$label, levels = c("criterion-met", "criterion-unmet"),
                                 labels = c("Criterion met", "Criterion unmet"))
   overview$endpoint <- factor(overview$endpoint, levels = endpoints)
+  means <- engagement_overview_group_means(overview)
+  intervals <- means[is.finite(means$lower_s) & is.finite(means$upper_s), , drop = FALSE]
   stats_rows <- inference[match(endpoints, inference$endpoint), , drop = FALSE]
   stats_rows$endpoint <- endpoints
   support_labels <- engagement_report_facet_labels(stats_rows, support)
@@ -43,6 +45,12 @@ plot_engagement_overview <- function(differences, inference, support) {
   ggplot2::ggplot(overview, ggplot2::aes(x = label_name, y = value_s, group = mouse, color = label)) +
     ggplot2::geom_line(color = "#777777", linewidth = 0.45, alpha = 0.8) +
     ggplot2::geom_point(size = 2.5) +
+    ggplot2::geom_errorbar(data = intervals, ggplot2::aes(x = label_name, ymin = lower_s, ymax = upper_s),
+      inherit.aes = FALSE, position = ggplot2::position_nudge(x = .15), width = .10,
+      linewidth = .7, color = "#292E34") +
+    ggplot2::geom_point(data = means, ggplot2::aes(x = label_name, y = mean_s),
+      inherit.aes = FALSE, position = ggplot2::position_nudge(x = .15), shape = 95,
+      size = 6, color = "#292E34") +
     ggplot2::scale_x_discrete(drop = FALSE) +
     classification_color_scale() +
     ggplot2::guides(color = "none") +
@@ -51,6 +59,23 @@ plot_engagement_overview <- function(differences, inference, support) {
     ggplot2::labs(title = "Choice latency by criterion group", x = NULL, y = "Mouse mean (seconds)",
       caption = paste(strwrap(caption, width = 112), collapse = "\n")) +
     classification_plot_theme()
+}
+
+# Input: one finite mouse value in seconds per paired mouse, endpoint and
+# criterion group. Returns group means and pointwise 95% t limits in seconds.
+# A group with one mouse supplies its mean and missing interval bounds.
+engagement_overview_group_means <- function(overview) {
+  means <- overview[FALSE, c("endpoint", "label_name")]
+  means$mean_s <- means$lower_s <- means$upper_s <- numeric()
+  groups <- split(overview, overview[c("endpoint", "label_name")], drop = TRUE)
+  for (group in groups) {
+    n <- nrow(group)
+    value <- mean(group$value_s)
+    margin <- if (n >= 2L) stats::qt(.975, n - 1L) * stats::sd(group$value_s) / sqrt(n) else NA_real_
+    means <- rbind(means, data.frame(group[1L, c("endpoint", "label_name")],
+      mean_s = value, lower_s = value - margin, upper_s = value + margin))
+  }
+  means
 }
 
 # Input: saved mouse_differences data frame keyed by mouse and endpoint.
@@ -131,6 +156,7 @@ engagement_overview_caption <- function(inference) {
   seventh <- inference[match("post_omission_minus_reward", inference$endpoint), , drop = FALSE]
   paste(
     "Each line connects one mouse's mean session values in seconds.",
+    "Dark ticks and bars show the group means and their pointwise 95% t intervals across paired mice.",
     "Labels give met-minus-unmet differences and pointwise 95% t intervals.",
     "Overall median is the single primary endpoint (raw p = Holm p).",
     "Holm correction for the paired t test spans the six secondary endpoints, including the within-session subtraction.",

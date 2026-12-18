@@ -89,16 +89,26 @@ select_choice_plot_estimates <- function(mouse, cohort, paired, rule_id, rule_ve
 
 # Add aligned plotting-panel names and interval endpoints to cohort estimates.
 # Args: paired cohort estimates data.frame from B2 and stratum fixed to combined.
-# Returns same rows with panel, bounds and availability label for plotting.
-build_choice_cohort_plot_data <- function(cohort) {
+# interval is "sd" for sample SD or "ci" for a pointwise 95% t interval across
+# paired mice. Returns the same rows plus panel and interval bounds in proportions.
+build_choice_cohort_plot_data <- function(cohort, interval = "sd") {
   data <- cohort
   data$panel <- ifelse(data$measure == "retention", "retention",
     ifelse(data$outcome == "switch_persistence", "persistence", "accuracy"))
   data$available <- is.finite(data$mean)
   data$lower <- data$upper <- NA_real_
-  ribbon <- data$available & data$n_mice >= 2L & is.finite(data$sd)
-  data$lower[ribbon] <- pmax(0, data$mean[ribbon] - data$sd[ribbon])
-  data$upper[ribbon] <- pmin(1, data$mean[ribbon] + data$sd[ribbon])
+  supported <- data$available & data$n_mice >= 2L & is.finite(data$sd)
+  margin <- data$sd[supported]
+  if (interval == "ci") {
+    n <- data$n_mice[supported]
+    margin <- stats::qt(.975, n - 1L) * margin / sqrt(n)
+  }
+  data$lower[supported] <- data$mean[supported] - margin
+  data$upper[supported] <- data$mean[supported] + margin
+  if (interval == "sd") {
+    data$lower[supported] <- pmax(0, data$lower[supported])
+    data$upper[supported] <- pmin(1, data$upper[supported])
+  }
   data$label <- factor(data$label, levels = c("criterion-met", "criterion-unmet"))
   data$position <- as.integer(data$position)
   data$paired_n <- data$n_mice
@@ -124,15 +134,25 @@ build_choice_mouse_plot_data <- function(mouse) {
 }
 
 # Apply common line, point and uncertainty styling to one probability panel.
-# Args: plotting data with label/position/mean/lower/upper, panel title and x-axis.
-# Returns ggplot; probability values remain proportions on [0,1].
-choice_probability_panel <- function(data, title, x_title, x_limits, breaks) {
+# Args: plotting data with label/position/mean/lower/upper, panel title, x-axis,
+# and interval display ("sd" ribbons or "ci" bars). Returns a ggplot on [0,1].
+choice_probability_panel <- function(data, title, x_title, x_limits, breaks, interval = "sd") {
   plot_data <- choice_add_segment_ids(data)
-  ribbon_data <- plot_data[is.finite(plot_data$lower) & is.finite(plot_data$upper), , drop = FALSE]
+  if (interval == "ci") {
+    plot_data$position <- plot_data$position + ifelse(plot_data$label == "criterion-met", -.06, .06)
+    x_limits <- x_limits + c(-.12, .12)
+  }
+  interval_data <- plot_data[is.finite(plot_data$lower) & is.finite(plot_data$upper), , drop = FALSE]
   line_data <- plot_data[is.finite(plot_data$mean), , drop = FALSE]
-  ggplot2::ggplot(plot_data, ggplot2::aes(x = position, y = mean, color = label, fill = label)) +
-    ggplot2::geom_ribbon(data = ribbon_data, ggplot2::aes(ymin = lower, ymax = upper, group = ribbon_segment), alpha = 0.18,
-      color = NA, na.rm = TRUE) +
+  uncertainty <- if (interval == "ci") {
+    ggplot2::geom_errorbar(data = interval_data, ggplot2::aes(ymin = lower, ymax = upper),
+      width = .07, linewidth = .65, show.legend = FALSE)
+  } else {
+    ggplot2::geom_ribbon(data = interval_data, ggplot2::aes(ymin = lower, ymax = upper, group = ribbon_segment),
+      alpha = 0.18, color = NA, na.rm = TRUE)
+  }
+  plot <- ggplot2::ggplot(plot_data, ggplot2::aes(x = position, y = mean, color = label, fill = label)) +
+    uncertainty +
     ggplot2::geom_line(data = line_data, ggplot2::aes(group = line_segment), linewidth = 0.8, na.rm = TRUE) +
     ggplot2::geom_point(data = line_data, size = 1.8, na.rm = TRUE) +
     ggplot2::scale_color_manual(values = c("criterion-met" = "#2878A5", "criterion-unmet" = "#D06B28"),
@@ -140,7 +160,7 @@ choice_probability_panel <- function(data, title, x_title, x_limits, breaks) {
     ggplot2::scale_fill_manual(values = c("criterion-met" = "#2878A5", "criterion-unmet" = "#D06B28"),
       limits = c("criterion-met", "criterion-unmet"), drop = FALSE) +
     ggplot2::scale_x_continuous(limits = x_limits, breaks = breaks, expand = ggplot2::expansion(mult = c(0.01, 0.03))) +
-    ggplot2::scale_y_continuous(limits = c(0, 1), breaks = seq(0, 1, 0.2),
+    ggplot2::scale_y_continuous(limits = if (interval == "sd") c(0, 1), breaks = seq(0, 1, 0.2),
       labels = function(values) paste0(round(100 * values), "%"), expand = ggplot2::expansion(add = 0.015)) +
     ggplot2::labs(title = title, x = x_title, y = "Probability", color = NULL, fill = NULL) +
     ggplot2::theme_bw(base_size = 10) +
@@ -150,6 +170,8 @@ choice_probability_panel <- function(data, title, x_title, x_limits, breaks) {
       legend.position = "bottom", plot.margin = ggplot2::margin(5, 8, 4, 6),
       panel.background = ggplot2::element_rect(fill = "white", color = NA),
       plot.background = ggplot2::element_rect(fill = "white", color = NA))
+  if (interval == "ci") plot <- plot + ggplot2::coord_cartesian(ylim = c(0, 1))
+  plot
 }
 
 # Split lines and ribbons at unsupported positions instead of bridging gaps.
@@ -217,16 +239,22 @@ write_choice_layout_png <- function(persistence, retention, accuracy, caption, p
 
 # Add group support counts and units to the cohort figure caption.
 # Args: metadata list with rule and membership fields and optional verified
-# inference data.frame (with average differences in percentage points).
+# inference data.frame (with average differences in percentage points), and
+# interval display ("sd" or "ci").
 # Returns character(1) caption describing rule, groups and source support.
-choice_cohort_caption <- function(metadata, inference = NULL) {
+choice_cohort_caption <- function(metadata, inference = NULL, interval = "sd") {
   membership <- metadata$membership
   if (is.null(membership)) membership <- metadata$membership_counts
   membership_text <- if (is.null(membership)) "Membership counts are recorded in metadata." else
     paste(paste(names(membership), as.integer(membership), sep = " "), collapse = "; ")
   definition <- if (is.null(metadata$rule_definition)) "" else metadata$rule_definition
-  caption <- sprintf("Rule %s version %s. %s Membership %s. Labels and conditional persistence share first-correct evidence. Each curve averages paired mice at that position; shading is plus or minus one sample SD across mice when at least two contribute. Accuracy position 0 is the first correct choice.",
-                     metadata$rule_id, metadata$rule_version, definition, membership_text)
+  variation <- if (interval == "ci") {
+    "Each curve averages paired mice at that position. Bars show pointwise 95% t intervals for each group mean when at least two mice contribute."
+  } else {
+    "Each curve averages paired mice at that position; shading is plus or minus one sample SD across mice when at least two contribute."
+  }
+  caption <- sprintf("Rule %s version %s. %s Membership %s. Labels and conditional persistence share first-correct evidence. %s Accuracy position 0 is the first correct choice.",
+                     metadata$rule_id, metadata$rule_version, definition, membership_text, variation)
   scope_type <- if (is.list(metadata$scope)) metadata$scope$type else metadata$scope
   if (is.null(inference) || !identical(metadata$version, "context_switch_choice_comparison_v2") ||
       !(identical(metadata$rule_id, "fitted_primary") || is.data.frame(metadata$rule)) ||
@@ -261,23 +289,27 @@ choice_paired_support_subtitle <- function(data) {
 
 # Create the cross-mouse cohort PNG and the source table used to draw it.
 # Args: estimates list(mouse/cohort/paired), metadata, figure path and optional
-# verified inference data.frame. Returns the original keyed plot data.
-write_choice_cohort_figure <- function(tables, metadata, figure_dir, inference = NULL) {
-  plot_data <- build_choice_cohort_plot_data(tables$cohort)
-  utils::write.csv(plot_data, file.path(figure_dir, "choice_comparison_cohort_source.csv"),
+# verified inference data.frame, and interval display. Returns plot data keyed
+# by outcome, group and choice position, with bounds in proportions.
+write_choice_cohort_figure <- function(tables, metadata, figure_dir, inference = NULL, interval = "sd") {
+  plot_data <- build_choice_cohort_plot_data(tables$cohort, interval)
+  stem <- if (interval == "ci") "choice_comparison_cohort_ci" else "choice_comparison_cohort"
+  utils::write.csv(plot_data, file.path(figure_dir, paste0(stem, "_source.csv")),
     row.names = FALSE, na = "")
   persistence <- plot_data[plot_data$panel == "persistence" & plot_data$measure == "choice_probability", ]
   retention <- plot_data[plot_data$panel == "retention" & plot_data$measure == "retention", ]
   accuracy <- plot_data[plot_data$panel == "accuracy" & plot_data$measure == "choice_probability", ]
-  persistence_plot <- choice_probability_panel(persistence, "Conditional switch persistence", "Choice after switch", c(1, 4), 1:4) +
+  persistence_plot <- choice_probability_panel(persistence, "Conditional switch persistence", "Choice after switch",
+    c(1, 4), 1:4, interval) +
     ggplot2::labs(subtitle = choice_paired_support_subtitle(persistence))
-  retention_plot <- choice_probability_panel(retention, "Retention", "Choice after switch", c(1, 4), 1:4) +
+  retention_plot <- choice_probability_panel(retention, "Retention", "Choice after switch", c(1, 4), 1:4, interval) +
     ggplot2::labs(subtitle = choice_paired_support_subtitle(retention)) +
     ggplot2::theme(legend.position = "none", plot.title = ggplot2::element_text(size = 10))
-  accuracy_plot <- choice_probability_panel(accuracy, "Post-first-correct accuracy", "Choice after first correct", c(0, 4), 0:4) +
+  accuracy_plot <- choice_probability_panel(accuracy, "Post-first-correct accuracy", "Choice after first correct",
+    c(0, 4), 0:4, interval) +
     ggplot2::labs(subtitle = choice_paired_support_subtitle(accuracy))
-  caption <- choice_cohort_caption(metadata, inference)
-  path <- file.path(figure_dir, "choice_comparison_cohort.png")
+  caption <- choice_cohort_caption(metadata, inference, interval)
+  path <- file.path(figure_dir, paste0(stem, ".png"))
   write_choice_layout_png(persistence_plot, retention_plot, accuracy_plot, caption, path)
   invisible(plot_data)
 }
@@ -371,6 +403,9 @@ plot_context_switch_choice_comparison <- function(run_dir, figure_dir = NULL, in
   if (is.null(figure_dir)) figure_dir <- file.path(run_dir, "figures")
   if (!dir.exists(figure_dir) && !dir.create(figure_dir, recursive = TRUE)) stop("Could not create figures directory.", call. = FALSE)
   write_choice_cohort_figure(tables, metadata, figure_dir, completed$inference)
+  if (any(tables$cohort$n_mice > 0L)) {
+    write_choice_cohort_figure(tables, metadata, figure_dir, completed$inference, interval = "ci")
+  }
   for (mouse_id in if (include_mouse) unique(tables$mouse$mouse) else character()) {
     write_choice_mouse_figure(tables$mouse[tables$mouse$mouse == mouse_id, , drop = FALSE], metadata, figure_dir)
   }
