@@ -74,6 +74,12 @@ test_engagement_overview_plot <- function(report) {
   differences$mean_unmet_s[unpaired] <- NA_real_
   differences$difference_s[unpaired] <- NA_real_
   differences$n_unmet[unpaired] <- 0L
+  second <- differences$endpoint == "overall_median" & differences$mouse == "CT002"
+  differences$mean_met_s[second] <- .72
+  differences$mean_unmet_s[second] <- .66
+  differences$difference_s[second] <- .06
+  differences <- rbind(differences, transform(differences[1L, ],
+    mouse = "CT003", mean_met_s = 5, mean_unmet_s = NA_real_, difference_s = NA_real_, n_unmet = 0L))
 
   support <- data.frame(
     scope = "paired", label = rep(c("criterion-met", "criterion-unmet"), 8L),
@@ -88,7 +94,7 @@ test_engagement_overview_plot <- function(report) {
   )
   support <- rbind(transform(support[1L, ], scope = "descriptive", n_sessions = 999L), support)
   support <- support[-which(support$endpoint == "after_incorrect" & support$label == "criterion-unmet"), ]
-  plot <- report$plot_engagement_overview(differences[c(7:14, 1:6), ],
+  plot <- report$plot_engagement_overview(differences[c(7:15, 1:6), ],
     inference[c(7L, 5L, 3L, 1L, 6L, 4L, 2L), ], support[nrow(support):1L, ])
   stopifnot(inherits(plot, "ggplot"))
   strips <- engagement_plot_strips(plot)
@@ -122,8 +128,27 @@ test_engagement_overview_plot <- function(report) {
 
   built <- ggplot2::ggplot_build(plot)
   point_layers <- vapply(plot$layers, function(layer) inherits(layer$geom, "GeomPoint"), logical(1))
-  points <- do.call(rbind, built$data[point_layers])
+  inherited <- vapply(plot$layers, function(layer) isTRUE(layer$inherit.aes), logical(1))
+  points <- do.call(rbind, built$data[point_layers & inherited])
   stopifnot(identical(tabulate(as.integer(points$PANEL), nbins = 6L), c(4L, 4L, 4L, 0L, 4L, 2L)))
+  line_layers <- vapply(plot$layers, function(layer) inherits(layer$geom, "GeomLine"), logical(1))
+  lines <- do.call(rbind, built$data[line_layers])
+  stopifnot(identical(tabulate(as.integer(lines$PANEL), nbins = 6L), c(4L, 4L, 4L, 0L, 4L, 2L)))
+
+  bars_layer <- vapply(plot$layers, function(layer) inherits(layer$geom, "GeomErrorbar"), logical(1))
+  stopifnot(sum(bars_layer) == 1L, sum(point_layers & !inherited) == 1L)
+  bars <- built$data[[which(bars_layer)]]
+  means <- built$data[[which(point_layers & !inherited)]]
+  stopifnot(identical(tabulate(as.integer(bars$PANEL), nbins = 6L), c(2L, 2L, 2L, 0L, 2L, 0L)),
+            identical(tabulate(as.integer(means$PANEL), nbins = 6L), c(2L, 2L, 2L, 0L, 2L, 2L)))
+  first_bars <- bars[as.integer(bars$PANEL) == 1L, ]
+  first_bars <- first_bars[order(first_bars$x), ]
+  first_means <- means[as.integer(means$PANEL) == 1L, ]
+  expected_means <- c(.71, .63)
+  margin <- stats::qt(.975, 1L) * c(.01, .03)
+  stopifnot(isTRUE(all.equal(first_means$y[order(first_means$x)], expected_means)),
+            isTRUE(all.equal(first_bars$ymin, expected_means - margin)),
+            isTRUE(all.equal(first_bars$ymax, expected_means + margin)))
 
   caption <- paste(strsplit(tolower(ggplot2::get_labs(plot)$caption), "\\s+")[[1L]], collapse = " ")
   stopifnot(grepl("pointwise 95%", caption, fixed = TRUE),

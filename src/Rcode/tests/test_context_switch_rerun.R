@@ -110,6 +110,12 @@ read_rerun_report <- function(directory, reference) {
   saved <- readRDS(file.path(directory, "run.rds"))
   stopifnot(identical(saved$request$reference, reference), dir.exists(saved$snapshot$directory),
             length(saved$stages$rules) > 0L)
+  if (saved$scope$type == "cohort") {
+    choice_figures <- c("choice_comparison_cohort.png", "choice_comparison_cohort_ci.png")
+    stopifnot(all(choice_figures %in% links))
+    inventory <- utils::read.csv(file.path(directory, "sources.csv"))
+    stopifnot(any(inventory$asset == choice_figures[2L] & basename(inventory$input_path) == "cohort_estimates.csv"))
+  }
   saved
 }
 

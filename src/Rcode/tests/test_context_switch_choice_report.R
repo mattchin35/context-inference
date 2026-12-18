@@ -223,6 +223,29 @@ check_context_switch_choice_cohort_plot <- function(run_dir, report_dir, fixture
   supported <- plot_data$n_mice >= 2L & is.finite(plot_data$mean)
   stopifnot(all(is.finite(plot_data$lower[supported])), all(is.finite(plot_data$upper[supported])),
     all(is.na(plot_data$lower[!supported])), all(is.na(plot_data$upper[!supported])))
+
+  ci_figure <- file.path(report_dir, "choice_comparison_cohort_ci.png")
+  ci_source <- file.path(report_dir, "choice_comparison_cohort_ci_source.csv")
+  stopifnot(file.exists(ci_figure), file.exists(ci_source), tools::md5sum(ci_figure)[[1L]] != tools::md5sum(png_path)[[1L]])
+  ci <- utils::read.csv(ci_source, check.names = FALSE, stringsAsFactors = FALSE)
+  same <- setdiff(names(plot_data), c("lower", "upper"))
+  stopifnot(identical(ci[same], plot_data[same]),
+            all(is.na(ci$lower[!supported])), all(is.na(ci$upper[!supported])))
+  first <- ci[ci$panel == "persistence" & ci$position == 1L & ci$label == "criterion-met", ]
+  margin <- stats::qt(.975, 1L) * .05
+  stopifnot(isTRUE(all.equal(c(first$lower, first$upper), .75 + c(-margin, margin))),
+            all(ci$lower[ci$panel == "accuracy" & ci$position == 0L] == 1),
+            all(ci$upper[ci$panel == "accuracy" & ci$position == 0L] == 1))
+
+  persistence <- ci[ci$panel == "persistence", ]
+  persistence$label <- factor(persistence$label, levels = c("criterion-met", "criterion-unmet"))
+  panel <- choice_probability_panel(persistence, "Persistence", "Choice", c(1, 4), 1:4, interval = "ci")
+  errorbar <- vapply(panel$layers, function(layer) inherits(layer$geom, "GeomErrorbar"), logical(1))
+  ribbon <- vapply(panel$layers, function(layer) inherits(layer$geom, "GeomRibbon"), logical(1))
+  stopifnot(sum(errorbar) == 1L, !any(ribbon))
+  bars <- ggplot2::ggplot_build(panel)$data[[which(errorbar)]]
+  stopifnot(nrow(bars) == 6L, all(is.finite(bars$ymin)), all(is.finite(bars$ymax)),
+            isTRUE(all.equal(sort(bars$ymax), sort(stats::na.omit(persistence$upper)), check.attributes = FALSE)))
   invisible(TRUE)
 }
 
