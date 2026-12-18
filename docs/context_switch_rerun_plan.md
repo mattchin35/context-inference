@@ -4,8 +4,8 @@
 
 | Field | State on 2026-12-18 |
 | --- | --- |
-| Status | U0-U7 complete. Both cohort reports published and verified. |
-| Owner and next action | The [cohort quickstart](../src/Rcode/README.md#rerun-context-switch-analyses-for-a-named-cohort) covers routine use. |
+| Status | U0-U7 complete. Both cohort reports published and verified. The CV optimizer fallback is specified and awaits implementation. |
+| Owner and next action | Sol follows the [CV fit, scoring, reporting and test plan](context_switch_TTS_CV_plan.md#optimizer-retry-and-reporting-follow-up). The [cohort quickstart](../src/Rcode/README.md#rerun-context-switch-analyses-for-a-named-cohort) covers routine use. |
 | Active worker | None. |
 | Deliverable | One command to preview or run a named cohort, reproduce its report, or compare versioned criterion rules, with a README quickstart. |
 | Starting point | Plan drafted against `refactor` at `b1b02e2d`. Inspect HEAD and local edits on resume. The [published report and its source inventory](context_switch_reporting_plan.md#source-runs) are the exploratory reference. |
@@ -52,6 +52,8 @@ Reuse [collect_choice_counts()](../src/Rcode/context_switch_choice_counts.R) and
 Pass the resolved paths to `collect_choice_counts()`, `read_heldout_reference()` and `read_engagement_trials()`, which currently reconstruct filenames beside the block CSV. Latency uses the original **trial** CSV for timing and the accuracy detail for mapping. Check original IDs, mapped sides and frozen boundaries. Apply historical exceptions only where snapshot and owner match. Preserve [trial eligibility and flags](context_switch_pval_spec.md#trial-availability-and-session-inclusion), including trial ID and reason on cache reuse.
 
 ### Fit once and label by rule
+
+For Figure 1 prediction folds, follow the [CV convergence policy](context_switch_pval_spec.md#how-should-cv-handle-a-convergence-warning). A new numerical run can recover missing predictions from legacy folds. A graphics-only rerender reports the convergence and coverage recorded in its saved run.
 
 Use [run_tts_cv()](../src/Rcode/run_tts_cv.R) once for cohort prediction. Its own fold assignment requires at least two folds in every session of the prediction roster. If its feasibility check fails, report the limiting sessions for Figure 1 and continue with session analyses. Use [run_tts_criterion_batch()](../src/Rcode/run_tts_criterion_batch.R) for whole-session features. Use the single-session criterion and classification entry points for a pilot and skip cohort prediction. In the [classification runner](../src/Rcode/run_tts_session_classification.R), pass the full-history positions through `read_classification_source()` and `classify_saved_session()`. In `plan_classification_request()`, include the selected `(mouse, session, session_order)` rows in the reuse check for classification outputs that publish rank. On refresh, republish results that contain or depend on changed ranks, including exposure summaries and their downstream checks and figures. Keep rank out of the model-fit reuse check. Publish an unavailable label for each selected owner without a usable fit.
 

@@ -429,6 +429,12 @@ For each session, we calculated mean squared error across held-out blocks. Takin
 
 M3 is `tts ~ nrew + side + (nrew + side | session)`. The intercept, reward slope and side offset can vary together across sessions. Within a session both sides share a slope. M2 also allows the slope difference between sides to vary across sessions. The evidence supports retaining that interaction for session characterization without requiring it for the primary label.
 
+#### How should CV handle a convergence warning?
+
+For each mixed-model prediction fold, fit with the usual optimizer (`nloptwrap`). If it reports a convergence problem, retry once with `bobyqa` on the same training blocks, using the same formula, likelihood and convergence checks. Use the converged retry when available. If convergence remains unresolved, include usable predictions from the original fit in RMSE. Use the retry's warned fit when it is the only usable fit. This order is fixed before looking at held-out errors.
+
+A usable fit has a full-rank fixed-effects design and produces finite predictions for the identified held-out blocks. Retain the existing checks on block identity and record singular fits separately. If a block genuinely lacks a usable prediction, report scored and expected counts and compare candidates on the same available blocks. Keep the usual equal-session weighting. The model table and Figure 1 caption must identify which folds converged on retry and which contributed predictions with an unresolved warning, even when coverage is complete. This policy applies to predictive RMSE. The elastic-net session labels use their existing fit criteria. [CV implementation plan](context_switch_TTS_CV_plan.md#optimizer-retry-and-reporting-follow-up)
+
 #### Why prediction and classification can disagree
 
 Consider two hypothetical fitted lines, `2.0 + 0.4 * nrew` and `1.2 + 0.6 * nrew`. Both predict 3.6 choices at four previous rewards. At five rewards their predictions are 4.0 and 4.2. If most observations lie there, the lines can predict similarly even though only the first slope passes. A wider reward range helps distinguish slopes, and observations near zero give direct evidence about the intercept.
