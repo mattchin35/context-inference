@@ -9,7 +9,7 @@ from pathlib import Path
 import pandas as pd
 import pytest
 
-from src.behavior_analysis import switch_persistence
+from src.behavior_analysis import prepare_context_switch_choices, switch_persistence
 
 
 def make_block_performance() -> pd.DataFrame:
@@ -566,6 +566,37 @@ def test_save_post_first_correct_accuracy_outputs_writes_detail_and_summary_csvs
     assert saved_detail["choice_status"].tolist() == detail["choice_status"].tolist()
     assert saved_detail["choice_trial_after_first_correct"].tolist() == ["None", "0", "1"]
     pd.testing.assert_frame_equal(pd.read_csv(summary_path, na_filter=False), summary)
+
+
+def test_read_choice_blocks_with_legacy_date_tag(tmp_path: Path) -> None:
+    """Read the recording identity from the full ID alongside the legacy date tag.
+
+    tmp_path is a writable fixture directory. The CSV has two block rows
+    with unitless owner IDs and block indices. This test returns None.
+    """
+    session = "CT999_2026-06-18_120000"
+    suffix = "_block_performance.csv"
+    path = tmp_path / (session + suffix)
+    blocks = pd.DataFrame(
+        {
+            "mouse": ["CT999", "CT999"],
+            "session_id": [session, session],
+            "session_ID": ["CT999_2026-06-18", "CT999_2026-06-18"],
+            "block_ix": [0, 1],
+        }
+    )
+    blocks.to_csv(path, index=False)
+    observed = prepare_context_switch_choices.read_owned_csv(path, session, suffix)
+    pd.testing.assert_frame_equal(observed, blocks)
+
+    for invalid in (
+        blocks.assign(session_id=[session, "CT999_2026-06-18_130000"]),
+        blocks.assign(session_ID="CT999_2026-06-17"),
+        blocks.drop(columns="session_id"),
+    ):
+        invalid.to_csv(path, index=False)
+        with pytest.raises(ValueError, match="Session ownership differs"):
+            prepare_context_switch_choices.read_owned_csv(path, session, suffix)
 
 
 def test_prepare_context_switch_choice_files(tmp_path: Path) -> None:
