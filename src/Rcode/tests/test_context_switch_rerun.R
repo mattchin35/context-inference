@@ -19,6 +19,10 @@ write_rerun_recording <- function(root, session, has_blocks = TRUE, fast = FALSE
   # has within-side variation and enough rows for both held-out designs.
   nrew <- c(NA_integer_, rep(rep(1:4, each = 4L), 2L))[seq_along(block)]
   tts <- c(0L, (if (fast) 1L else 7L) + rep(rep(0:1, each = 2L), 8L))[seq_along(block)]
+  # Give the tuned path a small nonzero slope while keeping both rules' slope
+  # limits satisfied. All predictors being orthogonal to TTS gives no path.
+  high_reward <- nrew %in% 4L & (block %% 4L) %in% c(0L, 3L)
+  tts[high_reward] <- tts[high_reward] + 1L
   raw <- lapply(seq_along(block), function(i) {
     current <- side[i]
     action <- c(rep(1L - current, tts[i]), current, if (skip && i == 2L) "no_choice",
