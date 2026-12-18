@@ -314,4 +314,42 @@ test_context_switch_report_render <- function() {
   report_expect(identical(before, after), "A failed render must preserve the prior report.")
 }
 
-if (sys.nframe() == 0L) test_context_switch_report_render()
+# Inputs: none. Reuse latency tables from the existing fixture. An unavailable
+# secondary endpoint remains in both inference families and gets its own
+# reason on the six-panel overview rather than borrowing a working endpoint.
+test_context_switch_partial_latency_render <- function() {
+  fixture <- create_context_switch_report_fixture()
+  module <- new.env(parent = globalenv())
+  source("src/Rcode/render_context_switch_report.R", local = module)
+  current <- dirname(fixture$latency_inference)
+  inference <- utils::read.csv(fixture$latency_inference)
+  differences <- utils::read.csv(file.path(current, "mouse_differences.csv"))
+  support <- utils::read.csv(file.path(current, "support.csv"))
+  missing <- inference$endpoint == "after_omission"
+  unavailable <- c("mean_difference_s", "ci_lower_s", "ci_upper_s", "d_z", "p_t_raw", "p_t_holm",
+                   "p_wilcoxon_raw", "p_wilcoxon_holm")
+  inference[missing, unavailable] <- NA_real_
+  inference$n_paired[missing] <- 0L
+  reason <- "No immediately following eligible choices after correct omissions."
+  inference$unavailable_reason <- ifelse(missing, reason, "")
+  differences <- differences[differences$endpoint != "after_omission", ]
+  support <- support[support$endpoint != "after_omission", ]
+  plot <- module$plot_engagement_overview(differences, inference, support)
+  facets <- ggplot2::ggplot_build(plot)$layout$layout$endpoint
+  report_expect(nrow(inference) == 7L && length(facets) == 6L && "after_omission" %in% facets,
+    "Figure 6A must preserve six facets, including the unavailable endpoint, while inference retains all seven.")
+  labels <- module$engagement_overview_inference_text(inference)
+  report_expect(grepl(reason, labels[missing], fixed = TRUE), "Unavailable latency facets must show the actual reason.")
+  rows <- module$report_latency_holm_table(inference)
+  report_expect(length(rows) == 9L && any(grepl("After omission.*unavailable", rows)),
+    "The seven-endpoint Holm sensitivity must keep the unsupported endpoint and its unavailable result.")
+  first <- inference$endpoint == "overall_median"
+  all_seven <- stats::p.adjust(inference$p_t_raw, "holm", n = 7L)
+  report_expect(any(grepl(sprintf("%.4f", all_seven[first]), rows[grepl("All choices: median", rows)], fixed = TRUE)),
+    "Missing results must retain a seven-test denominator for the sensitivity calculation.")
+}
+
+if (sys.nframe() == 0L) {
+  test_context_switch_report_render()
+  test_context_switch_partial_latency_render()
+}

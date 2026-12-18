@@ -116,6 +116,18 @@ test_report_omissions <- function(module) {
     expect_support_values(rows$n_paired[order(rows$estimate_pp)], expected_n[order(expected_means)])
     stopifnot(identical(as.character(rows$omitted_mouse[match(expected_means[2:10], rows$estimate_pp)]), mice))
   }
+
+  # Ordinary cohorts have no approved four-session omission. Preserve the
+  # actual leave-one-mouse effects and counts without adding an empty row.
+  followup <- influence[influence$omitted_mouse %in% mice[1:3], ]
+  followup$n_paired <- 3L
+  without_early <- module$plot_report_omissions(followup)
+  points <- support_report_layers(without_early, ggplot2::ggplot_build(without_early), "GeomPoint")[[1L]]
+  stopifnot(all(table(points$PANEL) == 4L),
+            !any(grepl("early", as.character(without_early$data$row), ignore.case = TRUE)))
+  expect_support_values(sort(points$x), sort(c(full_means, followup$omitted_mean)))
+  stopifnot(all(without_early$data$n_paired[is.na(without_early$data$omitted_mouse)] == 3L),
+            all(without_early$data$n_paired[!is.na(without_early$data$omitted_mouse)] == 2L))
 }
 
 # Input: support module environment. Checks the two saved design/portion rows

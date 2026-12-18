@@ -145,6 +145,19 @@ test_report_penalty_slopes <- function(module) {
   expect_main_values(sort(unlist(lapply(layers, `[[`, "yintercept"))), c(-.5, .5))
   marks <- main_report_layers(plot, c("GeomText", "GeomLabel"))
   stopifnot(any(vapply(marks, function(layer) any(grepl("\\b2\\b", layer$label)), logical(1))))
+
+  strict <- module$plot_report_penalty_slopes(rows, abs_slope_limit = .25, slope_inclusive = FALSE)
+  inclusive <- module$plot_report_penalty_slopes(rows, abs_slope_limit = .25, slope_inclusive = TRUE)
+  for (updated in list(strict, inclusive)) {
+    guides <- main_report_layers(updated)
+    expect_main_values(sort(unlist(lapply(guides, `[[`, "xintercept"))), c(-.25, .25))
+    expect_main_values(sort(unlist(lapply(guides, `[[`, "yintercept"))), c(-.25, .25))
+  }
+  strict_text <- paste(unlist(ggplot2::get_labs(strict)), collapse = " ")
+  inclusive_text <- paste(unlist(ggplot2::get_labs(inclusive)), collapse = " ")
+  stopifnot(grepl("strict", strict_text, ignore.case = TRUE),
+            grepl("inclusive|inclusively", inclusive_text, ignore.case = TRUE),
+            !identical(strict_text, inclusive_text))
 }
 
 # Input: main report module environment. Checks feature values in choices or
@@ -173,6 +186,73 @@ test_report_rule_features <- function(module) {
   marks <- marks[vapply(marks, nrow, integer(1)) < 9L]
   marked_values <- unique(unlist(lapply(marks, `[[`, "y")))
   expect_main_values(sort(marked_values), sort(expected))
+
+  alternate <- rbind(features, transform(subset(features, feature == "A"),
+    feature = "median_tts", feature_name = "Observed median", value = c(1, 4, 2)),
+    transform(subset(features, feature == "residual_iqr"), feature = "pct_tts_gt5",
+      feature_name = "TTS above 5 (%)", value = c(0, 25, 5)))
+  cutoffs <- data.frame(feature = c("B", "B", "median_tts", "pct_tts_gt5"), cutoff = c(-.25, .25, 5, 15))
+  updated <- module$plot_report_rule_features(alternate, cutoffs, example_ids)
+  points <- main_report_layers(updated, "GeomPoint")
+  observations <- points[[which(vapply(points, nrow, integer(1)) == 9L)]]
+  stopifnot(length(unique(observations$PANEL)) == 3L)
+  expect_main_values(sort(observations$y), c(-.24, 0, 0, .187, 1, 2, 4, 5, 25))
+  guides <- main_report_layers(updated, "GeomHline")
+  expect_main_values(sort(unlist(lapply(guides, `[[`, "yintercept"))), c(-.25, .25, 5, 15))
+}
+
+# Input: sourced main module. Build shuffled fit-eligible blocks and verified
+# producer/engagement-shaped details. Check chronological tie breaks and the
+# distinct recorded event IDs for the accuracy and latency illustrations.
+test_report_example_selection <- function(module) {
+  ids <- c("ZA884_2026-06-10_120000", "ZA884_2026-06-10_120000_copy", "ZB885_2026-06-10_120000",
+           "ZA884_2026-06-08_120000", "ZA884_2026-06-08_120000_copy", "ZA884_2026-06-01_120000",
+           "ZB885_2026-06-09_120000")
+  labels <- data.frame(mouse = sub("_.*", "", ids), session = ids,
+    session_start = as.POSIXct(c(rep("2026-06-10 12:00:00", 3L), rep("2026-06-08 12:00:00", 2L),
+      "2026-06-01 12:00:00", "2026-06-09 12:00:00"), tz = "UTC"),
+    label = c(rep("criterion-met", 3L), rep("criterion-unmet", 4L)))
+  blocks <- merge(labels[1:3, c("mouse", "session")], data.frame(block_ix = c(9L, 4L), side = "left"))
+  trials <- data.frame(cur_trial = 90:95, trial_cur_block = c(3L, rep(4L, 5L)),
+    block_ix = c(3L, rep(4L, 5L)), correct_side = c("right", rep("left", 5L)),
+    action = c("0", "0", "1", "no_choice", "1", "1"),
+    correct = c(TRUE, FALSE, TRUE, NA, TRUE, TRUE), reward = c(1L, 0L, 0L, NA, 1L, 1L),
+    experimenter_reward_given = 0L, start_time = 1200 + 90:95,
+    choice_time = 1200.25 + c(90:92, NA, 94:95),
+    state = c("right_patch", rep("left_patch", 5L)), state_int = c(0L, rep(1L, 5L)))
+  accuracy <- transform(trials, choice_trial_after_first_correct = c(0L, NA, 0L, NA, 1L, 2L),
+    include_block_in_session_metric = TRUE, include_trial_in_session_metric = c(TRUE, FALSE, TRUE, FALSE, TRUE, TRUE))
+  persistence <- transform(trials[-1L, ], previous_context_side = "right", current_context_side = "left",
+    choice_trial_after_switch = c(1L, 2L, NA, NA, NA), stay = c(TRUE, FALSE, NA, NA, NA),
+    include_block_in_session_metric = TRUE, include_trial_in_session_metric = c(TRUE, TRUE, FALSE, FALSE, FALSE))
+  detail <- setNames(lapply(ids[1:3], function(id) {
+    timing <- transform(trials, mouse = sub("_.*", "", id), session = id)
+    list(accuracy = accuracy, persistence = persistence, timing = timing)
+  }), ids[1:3])
+  example <- module$select_report_example(labels[7:1, ], blocks, detail, override = NULL)
+  stopifnot(identical(example$met_session, ids[1L]), identical(example$unmet_session, ids[4L]),
+            example$block_ix == 4L, example$anchor_trial == 92L, example$next_choice_trial == 94L,
+            identical(example$post_omission_latency, FALSE))
+  plot <- module$plot_report_trial_strip(example$trials, example$block_ix)
+  marks <- do.call(rbind, main_report_layers(plot, c("GeomText", "GeomLabel")))
+  stopifnot(identical(as.numeric(marks$x[marks$label == "Next choice"]), 94))
+
+  # Remove the intervening attempt from the verified timing rows only after
+  # giving the next choice an immediate recorded trial ID in both sources.
+  adjacent <- detail
+  adjacent[[ids[1L]]]$timing <- adjacent[[ids[1L]]]$timing[-4L, ]
+  for (kind in c("accuracy", "timing")) {
+    current <- adjacent[[ids[1L]]][[kind]]
+    current$cur_trial[current$cur_trial == 94L] <- 93L
+    if (kind == "accuracy") current <- current[!is.na(current$action) & current$action != "no_choice", ]
+    adjacent[[ids[1L]]][[kind]] <- current
+  }
+  example <- module$select_report_example(labels, blocks, adjacent,
+    override = list(met_session = ids[1L], unmet_session = ids[6L], block_ix = 4L))
+  stopifnot(identical(example$unmet_session, ids[6L]), isTRUE(example$post_omission_latency),
+            example$next_choice_trial == 93L)
+  unavailable <- module$select_report_example(labels[1:3, ], blocks, detail, override = NULL)
+  stopifnot(is.null(unavailable$met_session), nzchar(unavailable$reason))
 }
 
 # Input: main report module environment. Checks one colored point at each
@@ -230,6 +310,7 @@ test_context_switch_report_main <- function() {
   test_report_example_fit(module)
   test_report_penalty_slopes(module)
   test_report_rule_features(module)
+  test_report_example_selection(module)
   test_report_timeline(module)
   test_report_choice_averages(module)
 }
