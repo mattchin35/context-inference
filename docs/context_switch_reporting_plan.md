@@ -86,6 +86,25 @@ Open with the study question and roster. Captions identify the unit, contributin
 
 Update the live handoff and ledger at dispatch, RED and GREEN commits, interruption, first render and figure review. Record worker/model, files, test commands/results, output, blockers and next owner.
 
+## Confidence intervals in cohort reports
+
+Add pointwise 95% t intervals for criterion-group means using the same paired mice that supply the plotted points. Compute the bounds as mean +/- `qt(0.975, n - 1) * SD / sqrt(n)`, with `n` counting mice. Show a mean without an interval when only one mouse contributes. Captions identify the intervals as uncertainty in each group mean. Use the saved paired met-minus-unmet inference to describe the group difference.
+
+| Figure | Implementation |
+| --- | --- |
+| 6A | Extend `plot_engagement_overview()` to summarize the same paired mouse values in seconds by endpoint and criterion label. Overlay a short mean tick and a capped vertical interval beside the existing points and mouse connections. Use the shared builder for the cohort report and the standalone latency figure. [Latency plotter](../src/Rcode/plot_context_switch_engagement_overview.R) |
+| 5A | Extend `write_choice_cohort_figure()` using the layout, saved means, SDs and paired mouse counts for persistence, retention and accuracy. Keep the original SD-ribbon figure and add `choice_comparison_cohort_ci.png` with colored CI bars at the points and a companion source CSV. Use a small horizontal offset where it helps distinguish the two groups. [Choice plotter](../src/Rcode/plot_context_switch_choice_comparison.R) |
+
+Link the 5A companion beside the original. The regular cohort command and `--render-only` call the same plotters and include the figures in the existing report provenance. Compute bounds once on the small saved summaries and reuse the existing ggplot2 layers and base R statistics. Existing numerical runs supply every input. [Cohort renderer](../src/Rcode/context_switch_rerun_report.R)
+
+### Tests to write first
+
+1. In `test_context_switch_engagement_report.R`, check a hand-calculated group mean and interval using paired mice, the single-mouse case, and retention of the original mouse points and connections.
+2. In `test_context_switch_choice_report.R`, check that the two versions use the same means and support. Verify the CI bounds, the absence of a bar for a single mouse, and output of both the SD-ribbon PNG and the CI-bar PNG.
+3. In `test_context_switch_rerun.R`, check that the cohort report links both 5A versions and that render-only recreates the figures from the existing numerical runs with original trial inputs inaccessible.
+
+Commit the failing tests first. After the focused suites pass, render the exploratory and six-mouse reports from saved results and inspect the spacing, captions and links for visual review.
+
 ## Implementation ledger
 
 - **2026-12-17, planning handoff.** Source figures, plotting functions and saved tables inventoried.
@@ -105,3 +124,4 @@ Update the live handoff and ledger at dispatch, RED and GREEN commits, interrupt
 - **2026-12-17, R4 accepted and R5 handoff.** All three reporting suites passed. Rendered the [review copy](/home/matt/Documents/EXPERIMENTS/contextProjectData/cross_mouse_analysis/tts_criterion/summary_figures/context_switch_report_2026-12-17_132031/REPORT.md) with no warnings. Inspected the four revised PNGs and verified that the other 16 match the inspected first render. Checked the 44 report links, 34 source entries, 11 original PNG copies, ten inference rows and 72 choice-4 support cells. Verified the planned cohort counts and effect summaries against the saved inputs. Next action is the user's visual review.
 - **2026-12-17, R5 revision.** The user requested CV weighting definitions in 1B-C and a combined fit in 2A. The tests reproduced the missing content and were committed in `18531d15`. Added the definitions and both fit views in `3745168d` and used whole-block legend counts in `3a37fec2`. All three reporting suites passed. Inspected the combined view with 60 blocks at 25 coordinates, checked all 45 links and verified that the original 20 PNGs match the earlier report. [Revised report](/home/matt/Documents/EXPERIMENTS/contextProjectData/cross_mouse_analysis/tts_criterion/summary_figures/context_switch_report_2026-12-17_151120/REPORT.md)
 - **2026-12-17, R5 choice latency revision.** Sol worker `/root/latency_figure` and the Sol orchestrator reproduced the missing group figure statistics and stale image copy; tests were committed before implementation in `04b86844` and `76fbc39e`. Corrected the synthetic fixture's relative source path to match the absolute manifest. The shared group-figure builder and v3 report renderer were accepted in `f075220f`. The engagement summary and plot tests and all three reporting suites passed. Verified the cohort effect annotations, the planned and seven-endpoint Holm values, the script snapshots, 34 manifest inputs and 46 report links. The render logged no warnings. The other 20 PNGs matched the previous report byte for byte. Next owner is the user for visual review.
+- **2026-12-18, cohort confidence intervals.** Committed failing engagement, choice and cohort rerun tests in `f4c511f7` and the plotters and report integration in `2375c4e5`. Those three suites and the report main, support and render suites passed. Rerendered both cohorts from saved results, inspected the revised figures, and verified the interval bounds, report links and byte-identical original Figure 5A images. [Exploratory report](/home/matt/Documents/EXPERIMENTS/contextProjectData/cross_mouse_analysis/tts_criterion/summary_figures/exploratory/context_switch_report_2026-12-18_110209/REPORT.md) and [six-mouse report](/home/matt/Documents/EXPERIMENTS/contextProjectData/cross_mouse_analysis/tts_criterion/summary_figures/six-mouse-review/context_switch_report_2026-12-18_110216/REPORT.md).
