@@ -285,7 +285,7 @@ render_saved_rule_report <- function(saved, key, tables, features, directory, cv
     alternatives, "", "## Figure 1. Trials to switch and model selection", "", "### 1A. Define trials to switch", "",
     link("1A.png", "Worked block trial sequence"), example_text, "", "### 1B-C. Choose the session model", "",
     link("rmse_weightings.png", "Cross-validated RMSE by weighting"), link("session_rmse_by_model.png", "Session RMSE by model"), cv_text,
-    link("cv_diagnostics.csv", "Fold and full-fit diagnostics", FALSE),
+    if (!is.null(cv)) c("", link("cv_diagnostics.csv", "Fold and full-fit diagnostics", FALSE)),
     "", "## Figure 2. Characterize independent session fits", "", "### 2A. Independent session fit", "",
     link("2A_combined.png", "Worked session, both correct sides"), link("2A.png", "Worked session by correct side"),
     if (is.null(example$met_session)) example_text else "Both views show the additive M3 fit at lambda.min. Point size shows overlapping blocks.",
