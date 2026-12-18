@@ -79,6 +79,8 @@ test_report_example_fit <- function(module) {
   observations <- points[[which(vapply(points, nrow, integer(1)) == 4L)]]
   expect_main_values(sort(observations$x), c(0, 1, 4, 5))
   stopifnot(observations$size[observations$x == 1] > max(observations$size[observations$x != 1]))
+  size_scale <- ggplot2::ggplot_build(plot)$plot$scales$get_scales("size")
+  expect_main_values(size_scale$get_breaks(), c(1, 2))
   left_panel <- observations$PANEL[observations$x == 1]
   right_panel <- observations$PANEL[observations$x == 0]
   stopifnot(left_panel != right_panel)
