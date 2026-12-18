@@ -349,7 +349,37 @@ test_context_switch_partial_latency_render <- function() {
     "Missing results must retain a seven-test denominator for the sensitivity calculation.")
 }
 
+# Inputs: none. Writes a synthetic completed CV run with an incomplete M3.
+# Reports the exact held-out block and convergence coverage, with RMSE in choices.
+test_context_switch_incomplete_prediction_render <- function() {
+  module <- new.env(parent = globalenv())
+  source("src/Rcode/render_context_switch_report.R", local = module)
+  dir.create(".cache", showWarnings = FALSE)
+  directory <- tempfile("incomplete CV ", tmpdir = ".cache")
+  stopifnot(dir.create(directory))
+  on.exit(unlink(directory, recursive = TRUE))
+  scores <- data.frame(model_id = c("M3", "M5"), status = c("incomplete", "complete"),
+    n_scored = c(2L, 6L), n_expected = 6L, rmse_equal_session = c(NA_real_, 4.23),
+    rmse_pooled_blocks = c(NA_real_, 4.1), rmse_equal_mouse = c(NA_real_, 4.3))
+  diagnostics <- data.frame(model_id = c(rep("M3", 4L), "M5"),
+    fit_scope = c(rep("fold", 3L), "full_data", "fold"),
+    status = c("ok", rep("convergence_warning", 3L), "ok"))
+  utils::write.csv(scores, file.path(directory, "model_scores.csv"), row.names = FALSE)
+  utils::write.csv(diagnostics, file.path(directory, "diagnostics.csv"), row.names = FALSE)
+  saveRDS(list(files_sha256 = module$tts_cv_sha256(directory, c("model_scores.csv", "diagnostics.csv"))),
+    file.path(directory, "complete.rds"))
+  digest <- unname(module$tts_cv_sha256(directory, "complete.rds"))
+  saved <- list(stages = list(cv = directory), stage_marker_sha256 = stats::setNames(digest, directory))
+  text <- module$rerun_cv_text(saved, data.frame())
+  report_expect(any(grepl("M3 RMSE is unavailable.*2 of 6 held-out blocks", text)) &&
+      any(grepl("2 of 3 M3 fold fits.*convergence", text)) &&
+      any(grepl("| M3 | Unavailable | 2 / 6 |", text, fixed = TRUE)) &&
+      any(grepl("| M5 | 4.230 | 6 / 6 |", text, fixed = TRUE)),
+    "Figure 1B-C must report incomplete M3 coverage and convergence alongside available RMSE.")
+}
+
 if (sys.nframe() == 0L) {
+  test_context_switch_incomplete_prediction_render()
   test_context_switch_report_render()
   test_context_switch_partial_latency_render()
 }
