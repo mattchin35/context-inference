@@ -94,6 +94,21 @@ resolve_rerun_links <- function(links, markdown) {
   result
 }
 
+# Args: paths to a rendered Markdown report and the original CV diagnostics CSV.
+# Checks the diagnostics link and its placement outside the model table.
+# Returns invisible NULL.
+check_rerun_cv_diagnostic_link <- function(path, diagnostics) {
+  links <- rerun_md_links(path)
+  link <- links[grepl("diagnostics[.]csv$", links)]
+  stopifnot(length(link) == 1L, !startsWith(link, "/"), !startsWith(link, "../"),
+            identical(unname(tools::md5sum(resolve_rerun_links(link, path))),
+                      unname(tools::md5sum(diagnostics))))
+  lines <- readLines(path, warn = FALSE)
+  link_line <- which(grepl(paste0("](", link, ")"), lines, fixed = TRUE))
+  stopifnot(length(link_line) == 1L, link_line > 1L, !nzchar(lines[link_line - 1L]))
+  invisible(NULL)
+}
+
 # Args: directory with one new report and its full reference rule string.
 # Checks on-disk graphics, Markdown links and explicit numerical provenance.
 # Returns the saved rerun data used by render-only.
@@ -208,14 +223,7 @@ test_context_switch_rerun_cli <- function() {
   diagnostics <- file.path(cv_saved$stages$cv, "diagnostics.csv")
   reports_with_cv <- file.path(c(cv_dir, file.path(cv_dir, "alternatives", alternative)), "REPORT.md")
   stopifnot(!is.null(cv_saved$stages$cv), file.exists(diagnostics))
-  for (path in reports_with_cv) {
-    links <- rerun_md_links(path)
-    link <- links[grepl("diagnostics[.]csv$", links)]
-    stopifnot(length(link) == 1L, !startsWith(link, "/"),
-              !startsWith(link, "../"),
-              identical(unname(tools::md5sum(resolve_rerun_links(link, path))),
-                        unname(tools::md5sum(diagnostics))))
-  }
+  for (path in reports_with_cv) check_rerun_cv_diagnostic_link(path, diagnostics)
 
   # An earlier recorded session is still outside the selected date range.
   write_rerun_recording(root, "ZA882_2026-05-31_130000", has_blocks = FALSE)
