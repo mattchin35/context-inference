@@ -198,6 +198,25 @@ test_context_switch_rerun_cli <- function() {
   }, logical(1))]
   stopifnot(length(first_marker) == 1L)
 
+  # The same rule pair must link the CV diagnostics when all owners support CV.
+  cv_cohort <- file.path(dirname(cohort), "synthetic-cv")
+  cv_args <- base
+  cv_args[match("--cohort", cv_args) + 1L] <- basename(cv_cohort)
+  call_rerun_cli(c(cv_args, "--mice", "ZA882,ZB883", "--from", "2026-06-01", "--to", "2026-06-02"))
+  cv_dir <- new_rerun_directory(character(), cv_cohort)
+  cv_saved <- read_rerun_report(cv_dir, reference)
+  diagnostics <- file.path(cv_saved$stages$cv, "diagnostics.csv")
+  reports_with_cv <- file.path(c(cv_dir, file.path(cv_dir, "alternatives", alternative)), "REPORT.md")
+  stopifnot(!is.null(cv_saved$stages$cv), file.exists(diagnostics))
+  for (path in reports_with_cv) {
+    links <- rerun_md_links(path)
+    link <- links[grepl("diagnostics[.]csv$", links)]
+    stopifnot(length(link) == 1L, !startsWith(link, "/"),
+              !startsWith(link, "../"),
+              identical(unname(tools::md5sum(resolve_rerun_links(link, path))),
+                        unname(tools::md5sum(diagnostics))))
+  }
+
   # An earlier recorded session is still outside the selected date range.
   write_rerun_recording(root, "ZA882_2026-05-31_130000", has_blocks = FALSE)
   reports <- first_dir

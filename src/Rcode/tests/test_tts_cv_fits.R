@@ -264,6 +264,116 @@ test_tts_cv_fit_failure_statuses <- function(split, formulas) {
   invisible(NULL)
 }
 
+# Exercise retry priority with controlled outcomes on a real fitted model.
+# Args: fixture train/test tables, M3 formula and its successful lmerMod.
+# Returns invisible NULL. Predictions remain in held-out row order and choices.
+test_tts_cv_optimizer_retry <- function(split, formula, model) {
+  original_fit <- fit_tts_mixed_candidate
+  original_capture <- capture_tts_cv_conditions
+  on.exit({
+    assign("fit_tts_mixed_candidate", original_fit, envir = .GlobalEnv)
+    assign("capture_tts_cv_conditions", original_capture, envir = .GlobalEnv)
+  })
+
+  retry_model <- model
+  retry_model@optinfo$optimizer <- "bobyqa"
+  retry_model@beta[1L] <- retry_model@beta[1L] + 2
+  warned_model <- model
+  warned_model@optinfo$conv$lme4 <- list(code = -1L, messages = "Fixture gradient warning.")
+  warned_retry <- retry_model
+  warned_retry@optinfo$conv$lme4 <- warned_model@optinfo$conv$lme4
+  wrong_rows <- model
+  rownames(wrong_rows@frame)[1L] <- "unexpected row ID"
+  expected <- stats::predict(model, newdata = split$test, re.form = NULL, allow.new.levels = FALSE)
+  fit_error <- list(model = NULL, messages = "Fixture optimizer error.", failure = "fit_error")
+  original <- list(model = model, messages = character())
+  warned <- list(model = warned_model, messages = character())
+  retry <- list(model = retry_model, messages = character())
+  retry_warned <- list(model = warned_retry, messages = character())
+  calls <- character()
+  attempts <- list()
+  assign("fit_tts_mixed_candidate", function(formula, blocks, control = lme4::lmerControl()) {
+    optimizer <- as.character(control$optimizer)
+    calls <<- c(calls, optimizer)
+    stopifnot(identical(rownames(blocks), split$train$row_id))
+    if (optimizer == "bobyqa") stopifnot(control$optCtrl$maxfun == 100000)
+    stopifnot(optimizer %in% names(attempts))
+    attempts[[optimizer]]
+  }, envir = .GlobalEnv)
+
+  attempts <- list(nloptwrap = original)
+  result <- fit_tts_cv_fold(split$train, split$test, "M3", formula, 2L)
+  stopifnot(identical(calls, "nloptwrap"),
+            identical(result$diagnostics$selected_optimizer, "nloptwrap"),
+            is.na(result$diagnostics$retry_optimizer))
+
+  attempts <- list(nloptwrap = warned, bobyqa = retry)
+  calls <- character()
+  result <- fit_tts_cv_fold(split$train, split$test, "M3", formula, 2L)
+  predictions <- check_tts_cv_fit_table_keys(result, split$test, "M3", 2L)
+  diagnostics <- result$diagnostics
+  stopifnot(identical(calls, c("nloptwrap", "bobyqa")),
+            identical(diagnostics$selected_optimizer, "bobyqa"), diagnostics$converged,
+            diagnostics$first_optimizer == "nloptwrap", diagnostics$first_optimizer_code == 0L,
+            grepl("Fixture gradient", diagnostics$first_message, fixed = TRUE),
+            diagnostics$first_gradient_check == "ran", diagnostics$retry_hessian_check == "ran",
+            isTRUE(all.equal(predictions$predicted_tts, unname(expected) + 2)))
+  changed <- split$test
+  changed$tts <- changed$tts + seq_len(nrow(changed))
+  perturbed <- fit_tts_cv_fold(split$train, changed, "M3", formula, 2L)
+  stopifnot(identical(perturbed$diagnostics$selected_optimizer, diagnostics$selected_optimizer),
+            identical(perturbed$predictions$predicted_tts, predictions$predicted_tts))
+
+  attempts <- list(nloptwrap = warned, bobyqa = retry_warned)
+  result <- fit_tts_cv_fold(split$train, split$test, "M3", formula, 2L)
+  stopifnot(identical(result$diagnostics$selected_optimizer, "nloptwrap"), !result$diagnostics$converged,
+            all(result$predictions$status == "warning"),
+            isTRUE(all.equal(result$predictions$predicted_tts, unname(expected))))
+
+  attempts <- list(nloptwrap = fit_error, bobyqa = retry_warned)
+  result <- fit_tts_cv_fold(split$train, split$test, "M3", formula, 2L)
+  stopifnot(identical(result$diagnostics$selected_optimizer, "bobyqa"), !result$diagnostics$converged,
+            all(result$predictions$status == "warning"),
+            isTRUE(all.equal(result$predictions$predicted_tts, unname(expected) + 2)))
+
+  # A chosen warned fit with some finite predictions keeps those rows and keys.
+  attempts <- list(nloptwrap = warned, bobyqa = fit_error)
+  assign("capture_tts_cv_conditions", function(expression) {
+    call <- substitute(expression)
+    scope <- parent.frame()
+    captured <- original_capture(eval(call, scope))
+    if (is.call(call) && identical(call[[1L]], quote(stats::predict))) captured$value[1L] <- Inf
+    captured
+  }, envir = .GlobalEnv)
+  result <- fit_tts_cv_fold(split$train, split$test, "M3", formula, 2L)
+  predictions <- check_tts_cv_fit_table_keys(result, split$test, "M3", 2L)
+  stopifnot(identical(result$diagnostics$selected_optimizer, "nloptwrap"),
+            predictions$status[1L] == "prediction_error", is.na(predictions$squared_error[1L]),
+            all(predictions$status[-1L] == "warning"), all(is.finite(predictions$squared_error[-1L])))
+  assign("capture_tts_cv_conditions", original_capture, envir = .GlobalEnv)
+
+  attempts <- list(nloptwrap = fit_error, bobyqa = fit_error)
+  result <- fit_tts_cv_fold(split$train, split$test, "M3", formula, 2L)
+  predictions <- check_tts_cv_fit_table_keys(result, split$test, "M3", 2L)
+  stopifnot(is.na(result$diagnostics$selected_optimizer), all(predictions$status == "fit_error"),
+            all(is.na(predictions$squared_error)))
+
+  calls <- character()
+  attempts <- list(nloptwrap = list(model = wrong_rows, messages = character()))
+  result <- fit_tts_cv_fold(split$train, split$test, "M3", formula, 2L)
+  stopifnot(identical(calls, "nloptwrap"), all(result$predictions$status == "fit_error"))
+  calls <- character()
+  aliased <- transform(split$train, nrew = 2L)
+  result <- fit_tts_cv_fold(aliased, split$test, "M3", formula, 2L)
+  stopifnot(!length(calls), all(result$predictions$status == "rank_deficient"))
+
+  attempts <- list(nloptwrap = warned)
+  result <- fit_tts_cv_full(split$train, "M3", formula)
+  stopifnot(identical(calls, "nloptwrap"), result$diagnostics$status == "convergence_warning",
+            !nrow(result$predictions))
+  invisible(NULL)
+}
+
 rcode_root <- get_tts_cv_fit_test_root()
 source(file.path(rcode_root, "tts_cv.R"))
 source(file.path(rcode_root, "tts_modeling.R"))
@@ -293,4 +403,5 @@ test_tts_cv_no_test_outcome_leakage(split, formulas)
 test_tts_cv_singular_predictions(singular_split, formulas$M3, direct_singular_fit)
 test_tts_cv_derivative_observation_limit(split, formulas$M3)
 test_tts_cv_fit_failure_statuses(split, formulas)
+test_tts_cv_optimizer_retry(split, formulas$M3, direct_fits$M3)
 cat("All TTS CV fit tests passed.\n")

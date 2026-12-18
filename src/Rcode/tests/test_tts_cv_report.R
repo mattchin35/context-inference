@@ -156,6 +156,55 @@ test_tts_cv_saved_report <- function() {
   invisible(TRUE)
 }
 
+# Render retry evidence and the common-block series from saved tables.
+# Input: none. Returns invisible NULL. RMSE is in choices.
+test_tts_cv_report_retry <- function() {
+  root <- get_tts_cv_report_test_root()
+  run_dir <- tempfile("retry_tts_cv_", tmpdir = file.path(dirname(dirname(root)), "data"))
+  stopifnot(dir.create(run_dir))
+  on.exit(unlink(run_dir, recursive = TRUE))
+  write_tts_cv_report_fixture(run_dir)
+  path <- file.path(run_dir, "model_scores.csv")
+  scores <- utils::read.csv(path)
+  scores$n_common <- 3L
+  common <- seq_len(nrow(scores))
+  common[scores$model_id == "M3"] <- 2
+  for (weighting in c("equal_session", "pooled_blocks", "equal_mouse")) {
+    scores[[paste0("rmse_common_", weighting)]] <- common
+  }
+  utils::write.csv(scores, path, row.names = FALSE)
+  predictions_path <- file.path(run_dir, "predictions.csv")
+  predictions <- utils::read.csv(predictions_path)
+  m3 <- which(predictions$model_id == "M3")
+  predictions$residual[m3] <- c(2, 2, 2, sqrt(24))
+  predictions$predicted_tts[m3] <- predictions$observed_tts[m3] - predictions$residual[m3]
+  predictions$squared_error[m3] <- predictions$residual[m3]^2
+  predictions$status[predictions$model_id == "M2" & predictions$fold == 1L] <- "warning"
+  utils::write.csv(predictions, predictions_path, row.names = FALSE)
+  diagnostics <- data.frame(model_id = c("M1", "M2", "M4"), fold = c(2L, 1L, 2L),
+    fit_scope = "fold", status = c("ok", "warning", "prediction_error"),
+    converged = c(TRUE, FALSE, TRUE), selected_optimizer = c("bobyqa", "nloptwrap", "nloptwrap"),
+    first_optimizer = "nloptwrap", first_status = c("convergence_warning", "convergence_warning", "ok"),
+    retry_optimizer = c("bobyqa", "bobyqa", NA), retry_status = c("ok", "convergence_warning", NA),
+    n_scored = c(2L, 2L, 1L), n_test = 2L)
+  utils::write.csv(diagnostics, file.path(run_dir, "diagnostics.csv"), row.names = FALSE)
+
+  report <- plot_tts_cv(run_dir)
+  figure <- report[report$figure_id == "rmse_weightings", ]
+  exported <- utils::read.csv(figure$source_path)
+  stopifnot(all(c("n_common", "rmse_common_equal_session") %in% names(exported)),
+            all(exported$n_common == 3L),
+            exported$rmse_common_equal_session[exported$model_id == "M3"] == 2)
+  for (id in c("rmse_weightings", "session_rmse_by_model")) {
+    caption <- paste(readLines(report$caption_path[report$figure_id == id]), collapse = " ")
+    stopifnot(grepl("M1.*retry.*2", caption, ignore.case = TRUE),
+              grepl("M2.*warn.*1", caption, ignore.case = TRUE))
+  }
+  caption <- paste(readLines(figure$caption_path), collapse = " ")
+  stopifnot(grepl("common[ -]blocks?", caption, ignore.case = TRUE), grepl("3.*4.*block", caption))
+  invisible(NULL)
+}
+
 # A completed run whose predictions all failed still has a readable report.
 # Input: none. Output: invisible TRUE or an acceptance failure.
 test_tts_cv_report_without_scores <- function() {
@@ -209,6 +258,7 @@ test_tts_cv_cumulative_gain_weighting <- function() {
 }
 
 test_tts_cv_saved_report()
+test_tts_cv_report_retry()
 test_tts_cv_report_without_scores()
 test_tts_cv_session_rmse_summary()
 test_tts_cv_cumulative_gain_weighting()

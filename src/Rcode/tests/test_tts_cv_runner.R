@@ -129,7 +129,7 @@ check_tts_cv_saved_run <- function(runner, directory, cohort, planned) {
             all(file.exists(file.path(directory, required))))
   manifest <- utils::read.csv(file.path(directory, "fold_manifest.csv"))
   predictions <- utils::read.csv(file.path(directory, "predictions.csv"))
-  diagnostics <- utils::read.csv(file.path(directory, "diagnostics.csv"))
+  diagnostics <- utils::read.csv(file.path(directory, "diagnostics.csv"), na.strings = c("", "NA"))
   variance <- utils::read.csv(file.path(directory, "variance_components.csv"))
   models <- utils::read.csv(file.path(directory, "model_scores.csv"))
   audit <- utils::read.csv(file.path(directory, "cohort_audit.csv"))
@@ -151,8 +151,15 @@ check_tts_cv_saved_run <- function(runner, directory, cohort, planned) {
             all(c("fit_scope", "fold", "model_id", "grp", "var1", "var2", "vcov", "sdcor") %in% names(variance)))
   model_m5 <- models[models$model_id == "M5", ]
   rebuilt <- runner$score_tts_cv(predictions, manifest)$model_scores
+  common_cols <- c("n_common", "rmse_common_equal_session", "rmse_common_pooled_blocks", "rmse_common_equal_mouse")
   score_cols <- c("model_id", "rmse_equal_session", "rmse_pooled_blocks", "rmse_equal_mouse",
-                  "n_expected", "n_scored", "status")
+                  "n_expected", "n_scored", "status", common_cols)
+  attempt_cols <- c("selected_optimizer", "first_optimizer", "first_status", "first_optimizer_code",
+                    "first_message", "first_gradient_check", "first_hessian_check", "retry_optimizer",
+                    "retry_status", "retry_optimizer_code", "retry_message", "retry_gradient_check",
+                    "retry_hessian_check")
+  stopifnot(all(score_cols %in% names(models)), all(attempt_cols %in% names(diagnostics)))
+  models[common_cols] <- lapply(models[common_cols], as.numeric)
   stopifnot(model_m5$status == "complete", model_m5$n_expected == nrow(manifest),
             model_m5$n_scored == nrow(manifest), is.finite(model_m5$rmse_equal_session),
             isTRUE(all.equal(models[score_cols], rebuilt[match(models$model_id, rebuilt$model_id), score_cols],
@@ -160,7 +167,11 @@ check_tts_cv_saved_run <- function(runner, directory, cohort, planned) {
   key <- readRDS(file.path(directory, "metadata.rds"))$cache_key
   hashes <- read_tts_cv_runner_input_hashes(cohort)
   stopifnot(key$seed == 11L, key$requested_k == planned$requested_k, key$used_k == planned$used_k,
-            identical(key$input_sha256[names(hashes)], hashes))
+            identical(key$input_sha256[names(hashes)], hashes),
+            key$analysis_version != "tts_cv_v1",
+            key$package_versions[["minqa"]] == as.character(utils::packageVersion("minqa")),
+            all(c("nloptwrap", "bobyqa", "100000") %in% as.character(unlist(key$optimizer_settings))),
+            any(grepl("](diagnostics.csv)", readLines(file.path(directory, "SUMMARY.md")), fixed = TRUE)))
 
   for (fold in seq_len(planned$used_k)) {
     checkpoint <- readRDS(file.path(directory, "folds", sprintf("fold_%03d.rds", fold)))
@@ -170,6 +181,15 @@ check_tts_cv_saved_run <- function(runner, directory, cohort, planned) {
               nrow(checkpoint$predictions) == 7L * sum(manifest$fold == fold),
               !anyDuplicated(checkpoint$predictions[, c("model_id", "row_id")]),
               setequal(checkpoint$predictions$row_id, manifest$row_id[manifest$fold == fold]))
+    saved_diagnostics <- diagnostics[diagnostics$fit_scope == "fold" & diagnostics$fold == fold, ]
+    stopifnot(isTRUE(all.equal(saved_diagnostics$selected_optimizer, checkpoint$diagnostics$selected_optimizer)),
+              isTRUE(all.equal(saved_diagnostics$first_optimizer, checkpoint$diagnostics$first_optimizer)))
+    if (fold == 1L) {
+      old_checkpoint <- checkpoint
+      old_checkpoint$cache_key$analysis_version <- "tts_cv_v1"
+      failure <- tryCatch(runner$validate_tts_cv_checkpoint(old_checkpoint, planned, fold), error = identity)
+      stopifnot(inherits(failure, "error"), grepl("cache identity", conditionMessage(failure), fixed = TRUE))
+    }
   }
   invisible(NULL)
 }

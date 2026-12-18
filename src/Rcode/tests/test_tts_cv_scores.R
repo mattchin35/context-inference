@@ -242,6 +242,38 @@ test_tts_cv_score_two_incomplete_candidates <- function() {
   invisible(NULL)
 }
 
+# Check the display intersection, the zero-score exception and empty support.
+# Input: none. Returns invisible NULL. RMSE is in choices, counts are blocks.
+test_tts_cv_score_common_blocks <- function() {
+  fixture <- make_tts_cv_failed_fold_fixture()
+  rows <- fixture$predictions
+  rows$status[rows$model_id == "M7" & rows$session == "b2" & rows$fold == 5L] <- "prediction_error"
+  rows$status[rows$model_id == "M6" & rows$session == "a1" & rows$fold == 1L] <- "prediction_error"
+  rows$status[rows$model_id == "M1"] <- "fit_error"
+  rows$status[rows$model_id == "M5"] <- "warning"
+  result <- score_tts_cv(rows, fixture$manifest)
+  models <- result$model_scores
+  common_rmse <- c("rmse_common_equal_session", "rmse_common_pooled_blocks", "rmse_common_equal_mouse")
+  stopifnot(all(c("n_common", common_rmse) %in% names(models)))
+  participating <- models$n_scored > 0L
+  stopifnot(all(models$n_common[participating] == 27L), all(models$n_expected == 33L),
+            all(is.finite(as.matrix(models[participating, common_rmse]))),
+            all(is.na(as.matrix(models[!participating, common_rmse]))))
+  m4 <- models[models$model_id == "M4", common_rmse]
+  expected_mse <- c(14 / 3, (8 + 9 * 4 + 10 * 9) / 27, (1 + 6.5) / 2)
+  stopifnot(isTRUE(all.equal(unlist(m4, use.names = FALSE), sqrt(expected_mse))))
+  pair <- select_tts_cv_cohort_contrast(result$contrasts, "M7", "M4", "secondary")
+  stopifnot(all(pair$n_scored == 28L), models$n_scored[models$model_id == "M5"] == 33L,
+            models$rmse_equal_session[models$model_id == "M5"] == 2)
+
+  rows$status[rows$model_id == "M2" & rows$fold != 1L] <- "prediction_error"
+  rows$status[rows$model_id == "M3" & rows$fold != 2L] <- "prediction_error"
+  models <- score_tts_cv(rows, fixture$manifest)$model_scores
+  stopifnot(all(models$n_common[models$n_scored > 0L] == 0L),
+            all(is.na(as.matrix(models[common_rmse]))))
+  invisible(NULL)
+}
+
 # Evaluate an expression in the caller and require an explicit key/coverage error.
 # Args: unevaluated expression and character regex. Returns invisible NULL.
 expect_tts_cv_score_error <- function(expression, pattern) {
@@ -276,5 +308,6 @@ if (!exists("score_tts_cv", mode = "function")) {
 test_tts_cv_score_weighting()
 test_tts_cv_score_failed_fold()
 test_tts_cv_score_two_incomplete_candidates()
+test_tts_cv_score_common_blocks()
 test_tts_cv_score_invalid_keys()
 cat("All TTS CV scoring tests passed.\n")

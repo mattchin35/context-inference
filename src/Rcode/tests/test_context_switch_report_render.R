@@ -376,6 +376,35 @@ test_context_switch_incomplete_prediction_render <- function() {
       any(grepl("| M3 | Unavailable | 2 / 6 |", text, fixed = TRUE)) &&
       any(grepl("| M5 | 4.230 | 6 / 6 |", text, fixed = TRUE)),
     "Figure 1B-C must report incomplete M3 coverage and convergence alongside available RMSE.")
+
+  scores <- rbind(scores, transform(scores[2L, ], model_id = "M1", rmse_equal_session = 4.11),
+                  transform(scores[2L, ], model_id = "M2", rmse_equal_session = 4.12))
+  scores$n_common <- 2L
+  scores$rmse_common_equal_session <- c(4.21, 4.22, 4.23, 4.24)
+  diagnostics$fold <- c(1L, 2L, 3L, NA_integer_, 1L)
+  diagnostics$selected_optimizer <- c("nloptwrap", NA, NA, NA, NA)
+  diagnostics$converged <- c(TRUE, FALSE, FALSE, FALSE, TRUE)
+  diagnostics$n_scored <- c(2L, 0L, 0L, 0L, 2L)
+  diagnostics$n_test <- c(2L, 2L, 2L, 0L, 2L)
+  diagnostics$first_optimizer <- c(rep("nloptwrap", 4L), NA)
+  diagnostics$first_status <- diagnostics$status
+  diagnostics$retry_optimizer <- NA_character_
+  diagnostics$retry_status <- NA_character_
+  diagnostics <- rbind(diagnostics,
+    transform(diagnostics[1L, ], model_id = "M1", fold = 2L, selected_optimizer = "bobyqa",
+      first_status = "convergence_warning", retry_optimizer = "bobyqa", retry_status = "ok"),
+    transform(diagnostics[1L, ], model_id = "M2", status = "warning", converged = FALSE,
+      first_status = "convergence_warning", retry_optimizer = "bobyqa", retry_status = "convergence_warning"))
+  utils::write.csv(scores, file.path(directory, "model_scores.csv"), row.names = FALSE)
+  utils::write.csv(diagnostics, file.path(directory, "diagnostics.csv"), row.names = FALSE)
+  saveRDS(list(files_sha256 = module$tts_cv_sha256(directory, c("model_scores.csv", "diagnostics.csv"))),
+    file.path(directory, "complete.rds"))
+  saved$stage_marker_sha256[[directory]] <- unname(module$tts_cv_sha256(directory, "complete.rds"))
+  text <- paste(module$rerun_cv_text(saved, data.frame()), collapse = "\n")
+  report_expect(grepl("M1[^\n]*retry[^\n]*2", text, ignore.case = TRUE) &&
+      grepl("M2[^\n]*warn[^\n]*1", text, ignore.case = TRUE) &&
+      grepl("common[ -]blocks?", text, ignore.case = TRUE) && grepl("4.210", text, fixed = TRUE),
+    "Figure 1B-C must show retry and warning evidence even with primary RMSE, and label common-block scores.")
 }
 
 if (sys.nframe() == 0L) {
